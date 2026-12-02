@@ -4,7 +4,7 @@ Date: 2026-12-02
 
 ## Status
 
-Proposed
+Superseded by [0012](0012-per-instance-commands-with-path-owned-autodiscovery.md)
 
 ## Context
 
@@ -58,7 +58,7 @@ Every instance validates the whole file the same way. It refuses the file if a p
 3. if it owns some, runs pre-workflow hooks, tool discovery and the command only once the reviewer gate below is met;
 4. runs `init` and `plan` (or the requested command) and post-workflow hooks for its projects only, and posts the output.
 
-**One shared command name.** Because every instance checks ownership, `atlantis plan` and `run plan` behave the same, and distinct executable names aren't needed; teams may still set them. An untargeted `plan` runs on every instance that owns projects in the pull request. Untargeted `apply`, `unlock` and `import` are refused when the pull request's projects belong to more than one instance: the reply names the instances and asks for `-p` or `-d`. Every instance can see all the tags in the shared file, so each reaches the same answer.
+**One shared command name.** Because every instance checks ownership, `atlantis plan` and `run plan` behave the same, and distinct executable names aren't needed; teams may still set them. An untargeted `plan` runs on every instance that owns projects in the pull request. Untargeted `apply`, `unlock` and `import` are refused when the pull request's projects belong to more than one instance: the reply names the instances and asks for `-p` or `-d`. The guard depends on the shared file as a catalog of every instance's projects: each instance reads the same tags, so each reaches the same answer. In the one-file-per-instance layout an instance can't see the others' projects, so there is no guard. That layout needs distinct executable names per instance, or `-p` or `-d` on every `apply`, `unlock` and `import`.
 
 **Reviewer approval.** Two new ways to require a designated reviewer, the same on every VCS. An organization uses either or both:
 
@@ -66,6 +66,8 @@ Every instance validates the whole file the same way. It refuses the file if a p
 - the `approvers` list, of stable account IDs. With it set, `approved` counts only those accounts.
 
 Neither counts the author's approval. The same gate covers plans, pre- and post-workflow hooks and tool discovery, so no pull request code runs with an instance's credentials before that review.
+
+**Ownership is editable by pull requests.** The `instance` tags live in the repo, so a pull request can add, move or remove a project's owner. That is intended: ownership changes go through the same review as any other change, and they show in the diff. A pull request that removes a project's `aws-prod` tag leaves prod owning nothing in it, so prod ignores it. The reviewer gate, `CODEOWNERS` entries for `atlantis.yaml` and branch rules on the VCS are what catch such a change, not the instance.
 
 **Directory boundary.** `allowed_dirs` is optional. Instance tags come from the pull request, so a pull request could tag a dev directory for prod. `allowed_dirs` is the only limit a pull request can't change; it's recommended for prod. An organization may instead rely on reviewer approval, a CI or lint check that tags match directories, or credentials and runners scoped to one environment. If `allowed_dirs` is used, operators keep the instances' patterns from overlapping.
 
@@ -106,6 +108,8 @@ Neither counts the author's approval. The same gate covers plans, pre- and post-
 - On Bitbucket Cloud, instances clone to check ownership until `GetFileContent` is implemented. Cloning runs no pull request code, so it costs time, not safety.
 - `code_owners` reads `CODEOWNERS` and team or group members through the VCS, an API call or two per check. `approvers` needs no calls, but changing it is a platform deployment.
 - Without `allowed_dirs`, keeping an instance to its environment's directories depends on review, CI or credential scoping.
+- Because ownership is editable by pull requests, a pull request that retags or untags a project changes which instance plans it, or leaves it unplanned. Review and `CODEOWNERS` on `atlantis.yaml` are what stop an unwanted change; instance mode doesn't.
+- The guard on untargeted `apply`, `unlock` and `import` exists only with the shared `atlantis.yaml`.
 - This supersedes ADR 0010.
 - Open:
   - commit statuses for pull requests an instance owns nothing in, which required checks may need;
