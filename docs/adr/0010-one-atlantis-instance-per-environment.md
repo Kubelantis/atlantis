@@ -4,7 +4,7 @@ Date: 2026-11-15
 
 ## Status
 
-Proposed
+Superseded by [0011](0011-instance-ownership-for-multi-instance-atlantis.md)
 
 ## Context
 
