@@ -619,6 +619,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		WorkingDir:       workingDir,
 		WorkingDirLocker: workingDirLocker,
 		Database:         database,
+		InstanceSelector: events.InstanceProjectSelector{Scope: instanceScope},
 	}
 
 	eventParser := &events.EventParser{
@@ -725,6 +726,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		LogStreamResourceCleaner: projectCmdOutputHandler,
 		VCSClient:                vcsClient,
 		PlanStore:                planStore,
+		InstanceSelector:         events.InstanceProjectSelector{Scope: instanceScope},
 	}
 	// The close webhook marks a pull closed before its cleanup, which runs
 	// only while the mark is there; commands clear the mark of a reopened
@@ -1064,6 +1066,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		WorkingDir:         workingDir,
 		WorkingDirLocker:   workingDirLocker,
 		DeleteLockCommand:  deleteLockCommand,
+		InstanceSelector:   events.InstanceProjectSelector{Scope: instanceScope},
 	}
 
 	wsMux := websocket.NewMultiplexor(
@@ -1111,13 +1114,18 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		LivePullHeadFetcher:             livePullHeadFetcher,
 		ClosedPulls:                     closedPulls,
 		SilenceVCSStatusNoProjects:      userConfig.SilenceVCSStatusNoProjects,
+		InstanceScope:                   instanceScope,
 	}
 
 	if userConfig.EnableDriftDetection {
 		logger.Info("Drift detection is enabled")
 		driftStorage := drift.NewInMemoryStorage()
 		apiController.DriftStorage = driftStorage
-		apiController.RemediationService = drift.NewInMemoryRemediationService(driftStorage)
+		remediationService := drift.NewInMemoryRemediationService(driftStorage)
+		if instanceScope != nil {
+			remediationService.SetPathOwner(instanceScope.OwnsDir)
+		}
+		apiController.RemediationService = remediationService
 
 		driftWebhookSender, err := webhooks.NewDriftWebhookSender(webhooksConfig, webhookClients)
 		if err != nil {

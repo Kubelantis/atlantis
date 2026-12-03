@@ -138,12 +138,12 @@ func (w *DefaultPreWorkflowHooksCommandRunner) hasOwnedWork(ctx *command.Context
 			return false, err
 		}
 	}
-	if ctx.API && ctx.Pull.Num <= 0 {
-		return true, nil
-	}
-	modifiedFiles, err := w.VCSClient.GetModifiedFiles(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull)
-	if err != nil {
-		return false, err
+	var modifiedFiles []string
+	if !(ctx.API && ctx.Pull.Num <= 0) {
+		modifiedFiles, err = w.VCSClient.GetModifiedFiles(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull)
+		if err != nil {
+			return false, err
+		}
 	}
 	moduleInfo, moduleErr := FindModuleProjects(repoDir, w.AutoDetectModuleFiles)
 	if moduleErr != nil {

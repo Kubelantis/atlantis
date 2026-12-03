@@ -143,6 +143,35 @@ func TestInstanceProjectSelectorFindsOwnedNamedWork(t *testing.T) {
 	}
 }
 
+func TestInstanceProjectSelectorDiscoverAllRequiresOwnedProject(t *testing.T) {
+	selector := events.InstanceProjectSelector{Scope: prodScope(t)}
+	repoDir := t.TempDir()
+	devDir := filepath.Join(repoDir, "envs", "dev", "app")
+	if err := os.MkdirAll(devDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(devDir, "main.tf"), []byte("terraform {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &events.CommentCommand{Name: command.Plan, DiscoverAllProjects: true}
+	owned, err := selector.HasOwnedWork(logging.NewNoopLogger(t), &events.DefaultProjectFinder{}, nil, valid.RepoCfg{}, repoDir, nil, true, cmd)
+	if err != nil || owned {
+		t.Fatalf("HasOwnedWork(foreign discovery) = %v, %v", owned, err)
+	}
+
+	prodDir := filepath.Join(repoDir, "envs", "prod", "app")
+	if err := os.MkdirAll(prodDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prodDir, "main.tf"), []byte("terraform {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	owned, err = selector.HasOwnedWork(logging.NewNoopLogger(t), &events.DefaultProjectFinder{}, nil, valid.RepoCfg{}, repoDir, nil, true, cmd)
+	if err != nil || !owned {
+		t.Fatalf("HasOwnedWork(owned discovery) = %v, %v", owned, err)
+	}
+}
+
 func TestProjectCommandBuilderRejectsForeignTargetBeforeClone(t *testing.T) {
 	selector := events.InstanceProjectSelector{Scope: prodScope(t)}
 	builder := &events.DefaultProjectCommandBuilder{InstanceSelector: selector}

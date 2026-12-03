@@ -5,10 +5,13 @@ package events
 
 import (
 	"fmt"
+	"io/fs"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/runatlantis/atlantis/server/core/config/raw"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/instance"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -116,6 +119,40 @@ func (s InstanceProjectSelector) HasOwnedWork(
 	}
 
 	ownedCfg := s.Select(repoCfg)
+	if cmd != nil && cmd.DiscoverAllProjects {
+		if len(ownedCfg.Projects) > 0 {
+			return true, nil
+		}
+		ownedProject := false
+		err := filepath.WalkDir(repoDir, func(filename string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.IsDir() {
+				return nil
+			}
+			if entry.Name() == ".git" || entry.Name() == ".terraform" || entry.Name() == ".terragrunt-cache" {
+				return filepath.SkipDir
+			}
+			rel, err := filepath.Rel(repoDir, filename)
+			if err != nil {
+				return err
+			}
+			if rel == "." || !s.Scope.OwnsDir(filepath.ToSlash(rel)) {
+				return nil
+			}
+			isProject, err := raw.IsTerraformProjectDir(filename)
+			if err != nil {
+				return err
+			}
+			if isProject {
+				ownedProject = true
+				return fs.SkipAll
+			}
+			return nil
+		})
+		return ownedProject, err
+	}
 	if cmd != nil && cmd.Name != command.Plan && cmd.Name != command.Autoplan {
 		return len(ownedCfg.Projects) > 0 || s.HasOwnedModifiedPath(modifiedFiles), nil
 	}

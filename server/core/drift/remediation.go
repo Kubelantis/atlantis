@@ -46,6 +46,7 @@ type InMemoryRemediationService struct {
 	results      map[string]*models.RemediationResult
 	repoResults  map[string][]string // repository -> result IDs
 	driftStorage Storage
+	pathOwner    func(string) bool
 }
 
 // NewInMemoryRemediationService creates a new in-memory remediation service.
@@ -55,6 +56,21 @@ func NewInMemoryRemediationService(driftStorage Storage) *InMemoryRemediationSer
 		repoResults:  make(map[string][]string),
 		driftStorage: driftStorage,
 	}
+}
+
+// SetPathOwner restricts remediation to operator-owned repository paths.
+// A nil owner preserves legacy single-instance behavior.
+func (s *InMemoryRemediationService) SetPathOwner(owner func(string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pathOwner = owner
+}
+
+func (s *InMemoryRemediationService) ownsPath(path string) bool {
+	s.mu.RLock()
+	owner := s.pathOwner
+	s.mu.RUnlock()
+	return owner == nil || owner(path)
 }
 
 // Remediate executes drift remediation for the given projects.
@@ -88,6 +104,9 @@ func (s *InMemoryRemediationService) Remediate(req models.RemediationRequest, ex
 		s.storeResult(result)
 		return result, nil
 	}
+	projects = slices.DeleteFunc(projects, func(project models.ProjectDrift) bool {
+		return project.Path != "" && !s.ownsPath(project.Path)
+	})
 	projects, err = deduplicateRemediationTargets(req, projects)
 	if err != nil {
 		result.Error = err.Error()
