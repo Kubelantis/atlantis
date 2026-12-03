@@ -25,6 +25,21 @@ var commentParser = events.CommentParser{
 	BlockedExtraArgs: events.DefaultBlockedExtraArgs,
 }
 
+func TestCommentParserStrictExecutableDisablesRunAlias(t *testing.T) {
+	parser := events.CommentParser{
+		GithubUser:       "atlantis-prod-bot",
+		ExecutableName:   "atlantis-prod",
+		AllowCommands:    command.AllCommentCommands,
+		BlockedExtraArgs: events.DefaultBlockedExtraArgs,
+		StrictExecutable: true,
+	}
+
+	Assert(t, parser.Parse("run plan", models.Github).Ignore, "run alias must be ignored")
+	Assert(t, parser.Parse("atlantis plan", models.Github).Ignore, "legacy executable must be ignored")
+	Assert(t, parser.Parse("atlantis-prod plan", models.Github).Command != nil, "instance executable must be accepted")
+	Assert(t, parser.Parse("@atlantis-prod-bot plan", models.Github).Command != nil, "instance bot mention must be accepted")
+}
+
 func TestNewCommentParser(t *testing.T) {
 	type args struct {
 		githubUser      string

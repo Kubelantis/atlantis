@@ -87,6 +87,7 @@ type UserConfig struct {
 	GitlabWebhookSecret             string `mapstructure:"gitlab-webhook-secret"`
 	GitlabStatusRetryEnabled        bool   `mapstructure:"gitlab-status-retry-enabled"`
 	IncludeGitUntrackedFiles        bool   `mapstructure:"include-git-untracked-files"`
+	InstanceConfig                  string `mapstructure:"instance-config"`
 	APISecret                       string `mapstructure:"api-secret"`
 	HidePrevPlanComments            bool   `mapstructure:"hide-prev-plan-comments"`
 	KubernetesNamespace             string `mapstructure:"kubernetes-namespace"`

@@ -239,6 +239,10 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			return nil, fmt.Errorf("parsing --%s: %w", config.RepoConfigJSONFlag, err)
 		}
 	}
+	instanceScope, err := ConfigureInstance(&userConfig, globalCfg)
+	if err != nil {
+		return nil, fmt.Errorf("configuring instance mode: %w", err)
+	}
 
 	statsScope, statsReporter, closer, err := metrics.NewScope(globalCfg.Metrics, logger, userConfig.StatsNamespace)
 
@@ -652,6 +656,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		allowCommands,
 		userConfig.ToBlockedExtraArgs(),
 	)
+	commentParser.StrictExecutable = instanceScope != nil
 	defaultTfDistribution := distribution
 
 	var defaultTfVersion *version.Version
