@@ -55,6 +55,17 @@ type DefaultPreWorkflowHooksCommandRunner struct {
 
 // RunPreHooks runs pre_workflow_hooks when PR is opened or updated.
 func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context, cmd *CommentCommand) error {
+	if cmd != nil && cmd.Name == command.Autoplan {
+		expected := ""
+		if scope := w.InstanceSelector.Scope; scope != nil {
+			expected = scope.ExecutableName
+		}
+		if cmd.AutoplanExecutable != expected {
+			ctx.Log.Debug("ignoring autoplan addressed to executable %q, expected %q", cmd.AutoplanExecutable, expected)
+			ctx.CommandSkipped = true
+			return nil
+		}
+	}
 	if cmd != nil && cmd.RepoRelDir != "" {
 		if err := w.InstanceSelector.AuthorizeDir(cmd.RepoRelDir); err != nil {
 			ctx.Log.Debug("ignoring pre-workflow hooks for foreign project directory %q", cmd.RepoRelDir)
@@ -92,6 +103,7 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 		if !hasOwnedWork {
 			ctx.Log.Debug("ignoring pre-workflow hooks because instance %q has no affected projects", w.InstanceSelector.Scope.Name)
 			ctx.CommandSkipped = true
+			ctx.AutoplanHasNoOwnedWork = cmd.Name == command.Autoplan
 			return nil
 		}
 	}
@@ -248,7 +260,11 @@ func (w *DefaultPreWorkflowHooksCommandRunner) hasOwnedWork(ctx *command.Context
 			return true, nil
 		}
 	}
-	return w.InstanceSelector.HasOwnedWork(ctx.Log, w.ProjectFinder, modifiedFiles, repoCfg, repoDir, moduleInfo, autodiscover, cmd)
+	owned, err := w.InstanceSelector.HasOwnedWork(ctx.Log, w.ProjectFinder, modifiedFiles, repoCfg, repoDir, moduleInfo, autodiscover, cmd)
+	if err == nil && !owned && cmd.Name == command.Autoplan && moduleErr != nil {
+		return false, moduleErr
+	}
+	return owned, err
 }
 
 func (w *DefaultPreWorkflowHooksCommandRunner) HasPreWorkflowHooks(ctx *command.Context) bool {

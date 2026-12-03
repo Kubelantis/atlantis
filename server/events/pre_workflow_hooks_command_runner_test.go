@@ -87,10 +87,27 @@ instances:
 	When(preWhWorkingDir.Clone(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull), Eq(events.DefaultWorkspace))).ThenReturn(repoDir, nil)
 	When(preWhVCSClient.GetModifiedFiles(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull))).ThenReturn([]string{"envs/dev/app/main.tf"}, nil)
 
-	err = preWh.RunPreHooks(ctx, &events.CommentCommand{Name: command.Autoplan})
+	err = preWh.RunPreHooks(ctx, &events.CommentCommand{Name: command.Autoplan, AutoplanExecutable: "atlantis-prod"})
 	Ok(t, err)
 	Assert(t, ctx.CommandSkipped, "foreign-only autoplan was not skipped")
 	whPreWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
+}
+
+func TestRunPreHooks_InstanceModeIgnoresAutoplanForAnotherExecutable(t *testing.T) {
+	for _, executable := range []string{"atlantis-dev", "atlantis", ""} {
+		t.Run(executable, func(t *testing.T) {
+			preWorkflowHooksSetup(t)
+			preWh.InstanceSelector = events.InstanceProjectSelector{Scope: prodScope(t)}
+			ctx := &command.Context{Log: logging.NewNoopLogger(t)}
+
+			err := preWh.RunPreHooks(ctx, &events.CommentCommand{Name: command.Autoplan, AutoplanExecutable: executable})
+
+			Ok(t, err)
+			Assert(t, ctx.CommandSkipped, "misaddressed autoplan was not ignored")
+			Assert(t, !ctx.AutoplanHasNoOwnedWork, "misaddressed autoplan must not report empty success")
+			preWhWorkingDir.VerifyWasCalled(Never()).Clone(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[string]())
+		})
+	}
 }
 
 func TestRunPreHooks_ReviewerGateDeniesBeforeExecutableHook(t *testing.T) {

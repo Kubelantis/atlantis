@@ -43,11 +43,15 @@ atlantis server --repo-config=/etc/atlantis/repos.yaml \
 
 Unless overridden in the map, instance `prod` derives executable name `atlantis-prod` and status prefix `atlantis/prod`. Commands must use the exact executable name; the shared `run` alias is disabled in instance mode.
 
+Autodiscovery addresses the automatic plan to the configured executable, such as `atlantis-prod plan`, as an internal command. The receiving instance checks the executable before running ownership preflight or hooks. The webhook itself supplies no command text.
+
 ## Webhooks and required statuses
 
 Install each instance's VCS app or bot on the repository and send repository webhooks to every installation. The authenticated bot identity must equal that instance's `bot` entry. Each installation ignores foreign-only work before hooks or project execution.
 
 Configure branch protection for the per-instance status names that the repository requires, for example `atlantis/dev/plan` and `atlantis/prod/plan`. Do not leave the legacy shared `atlantis/plan` status required after the migration.
+
+When autoplan finds no affected projects for an instance, that instance posts successful `0/0` statuses on the PR head without running hooks or project commands. Keep autoplan enabled and leave `--silence-vcs-status-no-plans` and `--silence-vcs-status-no-projects` off for instances whose statuses are required.
 
 ## Approval gates
 

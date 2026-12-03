@@ -15,6 +15,7 @@ import (
 	"github.com/drmaxgit/go-azuredevops/azuredevops"
 	"github.com/google/go-github/v88/github"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
+	"github.com/runatlantis/atlantis/server/core/instance"
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
 	"github.com/runatlantis/atlantis/server/events/vcs"
@@ -111,6 +112,7 @@ func preWorkflowHooksConfigured(runner PreWorkflowHooksCommandRunner, ctx *comma
 
 // DefaultCommandRunner is the first step when processing a comment command.
 type DefaultCommandRunner struct {
+	InstanceScope *instance.Scope
 	// ClosedPulls, if set, holds the closed marks of pulls whose cleanup is
 	// due. A command on a pull marked closed runs only if LivePullFetcher
 	// shows the pull was reopened, and then clears the mark; see
@@ -241,6 +243,9 @@ func (c *DefaultCommandRunner) RunAutoplanCommandWithContext(traceCtx context.Co
 	cmd := &CommentCommand{
 		Name: command.Autoplan,
 	}
+	if c.InstanceScope != nil {
+		cmd.AutoplanExecutable = c.InstanceScope.ExecutableName
+	}
 
 	cmdRunner := buildCommentCommandRunner(c, command.Plan)
 	if shouldSkipPreWorkflowHooks(ctx, cmdRunner, cmd) {
@@ -249,6 +254,9 @@ func (c *DefaultCommandRunner) RunAutoplanCommandWithContext(traceCtx context.Co
 
 	preWorkflowHooksErr := c.PreWorkflowHooksCommandRunner.RunPreHooks(ctx, cmd)
 	if ctx.CommandSkipped {
+		if preWorkflowHooksErr == nil && ctx.AutoplanHasNoOwnedWork {
+			cmdRunner.Run(ctx, nil)
+		}
 		return
 	}
 
@@ -272,9 +280,10 @@ func (c *DefaultCommandRunner) RunAutoplanCommandWithContext(traceCtx context.Co
 		ctx.Log.Err("'fail-on-pre-workflow-hook-error' not set so running %s command.", command.Plan)
 	}
 
-	autoPlanRunner := buildCommentCommandRunner(c, command.Plan)
-
-	autoPlanRunner.Run(ctx, nil)
+	if cmd.AutoplanExecutable != "" {
+		ctx.Log.Debug("dispatching %s %s from autodiscovery", cmd.AutoplanExecutable, command.Plan)
+	}
+	cmdRunner.Run(ctx, cmd)
 
 	c.PostWorkflowHooksCommandRunner.RunPostHooks(ctx, cmd) // nolint: errcheck
 }

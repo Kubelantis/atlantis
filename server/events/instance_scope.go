@@ -165,5 +165,21 @@ func (s InstanceProjectSelector) HasOwnedWork(
 			return true, nil
 		}
 	}
-	return autodiscover && s.HasOwnedModifiedPath(modifiedFiles), nil
+	if !autodiscover {
+		return false, nil
+	}
+	if s.HasOwnedModifiedPath(modifiedFiles) {
+		return true, nil
+	}
+	for _, file := range modifiedFiles {
+		file = strings.ReplaceAll(file, `\`, "/")
+		if projectDir := getProjectDir(file, repoDir); projectDir != "" {
+			if s.Scope.OwnsDir(projectDir) {
+				return true, nil
+			}
+		} else if moduleInfo != nil && slices.ContainsFunc(moduleInfo.DependentProjects(path.Dir(file)), s.Scope.OwnsDir) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

@@ -143,6 +143,21 @@ func TestInstanceProjectSelectorFindsOwnedNamedWork(t *testing.T) {
 	}
 }
 
+type instanceModuleDependents map[string][]string
+
+func (m instanceModuleDependents) DependentProjects(dir string) []string { return m[dir] }
+
+func TestInstanceProjectSelectorFindsOwnedAutodiscoveredModuleDependent(t *testing.T) {
+	selector := events.InstanceProjectSelector{Scope: prodScope(t)}
+	owned, err := selector.HasOwnedWork(logging.NewNoopLogger(t), &events.DefaultProjectFinder{},
+		[]string{"modules/shared/main.tf"}, valid.RepoCfg{}, t.TempDir(),
+		instanceModuleDependents{"modules/shared": {"envs/prod/app"}}, true,
+		&events.CommentCommand{Name: command.Autoplan})
+	if err != nil || !owned {
+		t.Fatalf("HasOwnedWork(shared module) = %v, %v", owned, err)
+	}
+}
+
 func TestInstanceProjectSelectorDiscoverAllRequiresOwnedProject(t *testing.T) {
 	selector := events.InstanceProjectSelector{Scope: prodScope(t)}
 	repoDir := t.TempDir()

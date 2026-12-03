@@ -25,6 +25,7 @@ import (
 	events_controllers "github.com/runatlantis/atlantis/server/controllers/events"
 	"github.com/runatlantis/atlantis/server/core/config"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
+	"github.com/runatlantis/atlantis/server/core/instance"
 	"github.com/runatlantis/atlantis/server/core/kube/kubedb/kubedbtest"
 	"github.com/runatlantis/atlantis/server/core/locking"
 	"github.com/runatlantis/atlantis/server/core/runtime"
@@ -1301,6 +1302,126 @@ func TestGitHubWorkflowWithPolicyCheck(t *testing.T) {
 	}
 }
 
+func TestGitHubWorkflow_PathOwnedInstancesAreIsolated(t *testing.T) {
+	if testing.Short() {
+		t.SkipNow()
+	}
+	ensureRunning014(t)
+
+	installation := instance.Installation{Instances: map[string]instance.Entry{
+		"staging":    {OwnedDirs: []string{`^staging(?:/|$)`}, Bot: "staging-bot"},
+		"production": {OwnedDirs: []string{`^production(?:/|$)`}, Bot: "production-bot"},
+	}}
+
+	cases := []struct {
+		name            string
+		instanceName    string
+		modifiedFiles   []string
+		wantDir         string
+		foreignOnly     bool
+		silencePlans    bool
+		silenceProjects bool
+	}{
+		{name: "staging-only change", instanceName: "staging", modifiedFiles: []string{"staging/main.tf"}, wantDir: "staging"},
+		{name: "production-only change", instanceName: "production", modifiedFiles: []string{"production/main.tf"}, wantDir: "production"},
+		{name: "shared module reaches staging owner", instanceName: "staging", modifiedFiles: []string{"modules/null/main.tf"}, wantDir: "staging"},
+		{name: "shared module reaches production owner", instanceName: "production", modifiedFiles: []string{"modules/null/main.tf"}, wantDir: "production"},
+		{name: "foreign-only event publishes empty success", instanceName: "production", modifiedFiles: []string{"staging/main.tf"}, foreignOnly: true},
+		{name: "foreign-only event respects silence for no plans", instanceName: "production", modifiedFiles: []string{"staging/main.tf"}, foreignOnly: true, silencePlans: true},
+		{name: "foreign-only event respects silence for no projects", instanceName: "production", modifiedFiles: []string{"staging/main.tf"}, foreignOnly: true, silenceProjects: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterMockTestingT(t)
+			scope, err := installation.Select(tc.instanceName)
+			Ok(t, err)
+			ctrl, vcsClient, _, atlantisWorkspace := setupE2E(t, "modules-yaml", setupOption{
+				instanceScope: scope,
+				userConfig: server.UserConfig{
+					SilenceVCSStatusNoPlans: tc.silencePlans, SilenceVCSStatusNoProjects: tc.silenceProjects,
+				},
+			})
+			repoDir, headSHA := initializeRepo(t, "modules-yaml")
+			atlantisWorkspace.TestingOverrideHeadCloneURL = fmt.Sprintf("file://%s", repoDir)
+			When(vcsClient.GetModifiedFiles(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest]())).ThenReturn(tc.modifiedFiles, nil)
+
+			w := httptest.NewRecorder()
+			ctrl.Post(w, GitHubPullRequestOpenedEvent(t, headSHA))
+			ResponseContains(t, w, http.StatusOK, "Processing...")
+
+			if tc.foreignOnly {
+				mockPreWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
+				mockPostWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
+				vcsClient.VerifyWasCalled(Never()).CreateComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[string](), Any[string]())
+				if tc.silencePlans || tc.silenceProjects {
+					vcsClient.VerifyWasCalled(Never()).UpdateStatus(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[models.CommitStatus](), Any[string](), Any[string](), Any[string]())
+					return
+				}
+				_, _, pulls, states, contexts, descriptions, _ := vcsClient.VerifyWasCalled(Times(3)).UpdateStatus(
+					Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[models.CommitStatus](), Any[string](), Any[string](), Any[string]()).GetAllCapturedArguments()
+				Equals(t, []string{"atlantis/production/plan", "atlantis/production/policy_check", "atlantis/production/apply"}, contexts)
+				Equals(t, "0/0 projects planned successfully.", descriptions[0])
+				for i, state := range states {
+					Equals(t, models.SuccessCommitStatus, state)
+					Equals(t, headSHA, pulls[i].HeadCommit)
+				}
+				return
+			}
+
+			_, _, _, comments, _ := vcsClient.VerifyWasCalledOnce().CreateComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[string](), Any[string]()).GetAllCapturedArguments()
+			Assert(t, len(comments) == 1, "expected one plan comment, got %d", len(comments))
+			Assert(t, strings.Contains(comments[0], "dir: `"+tc.wantDir+"`"), "comment does not contain owned directory %q", tc.wantDir)
+			otherDir := "staging"
+			if tc.wantDir == "staging" {
+				otherDir = "production"
+			}
+			Assert(t, !strings.Contains(comments[0], "dir: `"+otherDir+"`"), "comment contains foreign directory %q", otherDir)
+		})
+	}
+}
+
+func TestGitHubWorkflow_PathOwnedBroadAndTargetedCommands(t *testing.T) {
+	if testing.Short() {
+		t.SkipNow()
+	}
+	ensureRunning014(t)
+	RegisterMockTestingT(t)
+
+	installation := instance.Installation{Instances: map[string]instance.Entry{
+		"production": {OwnedDirs: []string{`^production(?:/|$)`}, Bot: "production-bot"},
+	}}
+	scope, err := installation.Select("production")
+	Ok(t, err)
+	ctrl, vcsClient, githubGetter, atlantisWorkspace := setupE2E(t, "modules-yaml", setupOption{instanceScope: scope})
+	repoDir, headSHA := initializeRepo(t, "modules-yaml")
+	atlantisWorkspace.TestingOverrideHeadCloneURL = fmt.Sprintf("file://%s", repoDir)
+	When(githubGetter.GetPullRequest(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int]())).ThenReturn(GitHubPullRequestParsed(headSHA), nil)
+	When(vcsClient.GetModifiedFiles(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest]())).ThenReturn([]string{"modules/null/main.tf"}, nil)
+
+	requests := []*http.Request{
+		GitHubPullRequestOpenedEvent(t, headSHA),
+		GitHubCommentEvent(t, "atlantis-production plan"),
+		GitHubCommentEvent(t, "atlantis-production plan -d production"),
+		GitHubCommentEvent(t, "atlantis-production plan -d staging"),
+	}
+	for _, req := range requests {
+		w := httptest.NewRecorder()
+		ctrl.Post(w, req)
+		ResponseContains(t, w, http.StatusOK, "Processing...")
+	}
+	w := httptest.NewRecorder()
+	ctrl.Post(w, GitHubCommentEvent(t, "atlantis-staging plan"))
+	ResponseContains(t, w, http.StatusOK, "Ignoring non-command comment")
+
+	_, _, _, comments, _ := vcsClient.VerifyWasCalled(Times(3)).CreateComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[string](), Any[string]()).GetAllCapturedArguments()
+	for _, comment := range comments {
+		Assert(t, strings.Contains(comment, "dir: `production`"), "command output omitted owned production project")
+		Assert(t, !strings.Contains(comment, "dir: `staging`"), "command output included foreign staging project")
+	}
+	mockPreWorkflowHookRunner.VerifyWasCalled(Times(3)).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
+}
+
 type setupOption struct {
 	repoConfigFile          string
 	allowCommands           []command.Name
@@ -1309,6 +1430,7 @@ type setupOption struct {
 	userConfig              server.UserConfig
 	planRiskAssessor        events.PlanRiskAssessor
 	planRiskMaxUnapproved   models.PlanRiskTier
+	instanceScope           *instance.Scope
 }
 
 func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers.VCSEventsController, *vcsmocks.MockClient, *mocks.MockGithubPullGetter, *events.FileWorkspace) {
@@ -1318,6 +1440,9 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 	// Mocks.
 	e2eVCSClient := vcsmocks.NewMockClient()
 	e2eStatusUpdater := &events.DefaultCommitStatusUpdater{Client: e2eVCSClient}
+	if opt.instanceScope != nil {
+		e2eStatusUpdater.StatusName = opt.instanceScope.StatusName
+	}
 	e2eGithubGetter := mocks.NewMockGithubPullGetter()
 	e2eGitlabGetter := mocks.NewMockGitlabMergeRequestGetter()
 	projectCmdOutputHandler := jobmocks.NewMockProjectCommandOutputHandler()
@@ -1346,6 +1471,10 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 		GitlabUser:     "gitlab-user",
 		ExecutableName: "atlantis",
 		AllowCommands:  allowCommands,
+	}
+	if opt.instanceScope != nil {
+		commentParser.ExecutableName = opt.instanceScope.ExecutableName
+		commentParser.StrictExecutable = true
 	}
 
 	mockDownloader := terraform_mocks.NewMockDownloader()
@@ -1423,6 +1552,10 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 		PreWorkflowHookRunner: mockPreWorkflowHookRunner,
 		CommitStatusUpdater:   commitStatusUpdater,
 		Router:                preWorkflowHookURLGenerator,
+		ParserValidator:       parser,
+		ProjectFinder:         &events.DefaultProjectFinder{},
+		AutoDiscoverMode:      string(valid.AutoDiscoverEnabledMode),
+		InstanceSelector:      events.InstanceProjectSelector{Scope: opt.instanceScope},
 	}
 
 	mockPostWorkflowHookRunner = runtimemocks.NewMockPostWorkflowHookRunner()
@@ -1464,6 +1597,7 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 		terraformClient,
 		&runtime.LocalPlanStore{},
 	)
+	projectCommandBuilder.SetInstanceScope(opt.instanceScope)
 
 	showStepRunner, err := runtime.NewShowStepRunner(terraformClient, defaultTFDistribution, defaultTFVersion)
 
@@ -1516,6 +1650,7 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 		CommandRequirementHandler: &events.DefaultCommandRequirementHandler{
 			WorkingDir:            workingDir,
 			PlanRiskMaxUnapproved: opt.planRiskMaxUnapproved,
+			InstanceScope:         opt.instanceScope,
 		},
 		PlanRiskAssessor:    opt.planRiskAssessor,
 		CancellationTracker: cancellationTracker,
@@ -1564,8 +1699,8 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 	e2ePullReqStatusFetcher := vcs.NewPullReqStatusFetcher(e2eVCSClient, "atlantis-test", []string{})
 
 	planCommandRunner := events.NewPlanCommandRunner(
-		false,
-		false,
+		opt.userConfig.SilenceVCSStatusNoPlans,
+		opt.userConfig.SilenceVCSStatusNoProjects,
 		e2eVCSClient,
 		&events.DefaultPendingPlanFinder{},
 		workingDir,
@@ -1661,6 +1796,7 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 	}
 
 	commandRunner := &events.DefaultCommandRunner{
+		InstanceScope:                  opt.instanceScope,
 		EventParser:                    eventParser,
 		VCSClient:                      e2eVCSClient,
 		GithubPullGetter:               e2eGithubGetter,
@@ -1692,6 +1828,7 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 			Database:                 database,
 			PullClosedTemplate:       &events.PullClosedEventTemplate{},
 			LogStreamResourceCleaner: projectCmdOutputHandler,
+			InstanceSelector:         events.InstanceProjectSelector{Scope: opt.instanceScope},
 		},
 		Logger:                       logger,
 		Scope:                        statsScope,
