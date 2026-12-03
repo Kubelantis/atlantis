@@ -36,6 +36,10 @@ type PullRequest struct {
 	State       *string `json:"state,omitempty" validate:"required"`
 	Reviewers   []struct {
 		Approved *bool `json:"approved,omitempty" validate:"required"`
+		User     *struct {
+			ID   int    `json:"id,omitempty"`
+			Name string `json:"name,omitempty"`
+		} `json:"user,omitempty"`
 	} `json:"reviewers,omitempty" validate:"required"`
 }
 

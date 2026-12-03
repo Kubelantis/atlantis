@@ -101,7 +101,8 @@ type Link struct {
 type Participant struct {
 	Approved *bool `json:"approved,omitempty" validate:"required"`
 	User     *struct {
-		UUID *string `json:"uuid,omitempty" validate:"required"`
+		UUID        *string `json:"uuid,omitempty" validate:"required"`
+		DisplayName *string `json:"display_name,omitempty"`
 	} `json:"user,omitempty" validate:"required"`
 }
 type BranchMeta struct {

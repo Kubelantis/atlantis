@@ -975,6 +975,9 @@ func (a *APIController) apiPlan(request *APIRequest, ctx *command.Context) (*com
 					return nil, err
 				}
 			}
+			if ctx.CommandSkipped {
+				return nil, events.ErrReviewerGate
+			}
 		}
 
 		res := events.RunOneProjectCmd(a.ProjectPlanCommandRunner.Plan, cmd)
@@ -1060,6 +1063,9 @@ func (a *APIController) apiApply(request *APIRequest, ctx *command.Context) (*co
 				if a.FailOnPreWorkflowHookError {
 					return nil, err
 				}
+			}
+			if ctx.CommandSkipped {
+				return nil, events.ErrReviewerGate
 			}
 		}
 
@@ -1539,6 +1545,9 @@ func (e *apiRemediationExecutor) ExecutePlan(repository, ref, vcsType, projectNa
 		}
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
 	}
+	if ctx.CommandSkipped {
+		return "", nil, events.ErrReviewerGate
+	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
 	endLocks, err := e.controller.guardPullLocks(ctx, command.Plan)
@@ -1624,6 +1633,9 @@ func (e *apiRemediationExecutor) ExecuteApplyProjects(repository, ref, vcsType s
 			return nil, fmt.Errorf("pre-workflow hook failed: %w", err)
 		}
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
+	}
+	if ctx.CommandSkipped {
+		return nil, events.ErrReviewerGate
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
@@ -1723,6 +1735,9 @@ func (e *apiRemediationExecutor) ExecuteApply(repository, ref, vcsType, projectN
 			return "", fmt.Errorf("pre-workflow hook failed: %w", err)
 		}
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
+	}
+	if ctx.CommandSkipped {
+		return "", events.ErrReviewerGate
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
@@ -2480,6 +2495,10 @@ func (a *APIController) DetectDrift(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.Logger.Warn("pre-workflow hook error (continuing): %v", err)
+	}
+	if ctx.CommandSkipped {
+		responder.Forbidden(w, r, events.ErrReviewerGate.Error())
+		return
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 

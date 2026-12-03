@@ -186,6 +186,17 @@ type ApprovalStatus struct {
 	IsApproved bool
 	ApprovedBy string
 	Date       time.Time
+	Approvals  []PullApproval
+}
+
+// PullApproval identifies one current review approval. AccountID is the
+// provider's immutable user ID; HeadCommit ties the approval to a revision.
+type PullApproval struct {
+	AccountID  string
+	Username   string
+	HeadCommit string
+	Date       time.Time
+	Teams      []string
 }
 
 type MergeableStatus struct {

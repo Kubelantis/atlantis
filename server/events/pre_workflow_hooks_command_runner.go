@@ -4,12 +4,15 @@
 package events
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/runatlantis/atlantis/server/core/config"
+	configraw "github.com/runatlantis/atlantis/server/core/config/raw"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/runtime"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -61,8 +64,10 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 	}
 	preWorkflowHooks := w.preWorkflowHooks(ctx)
 
-	// short circuit any other calls if there are no pre-hooks configured
-	if len(preWorkflowHooks) == 0 {
+	// Test/minimal runners without config parsing preserve the legacy no-hook
+	// fast path. Production runners preflight repo requirements even when no
+	// executable hooks are configured.
+	if len(preWorkflowHooks) == 0 && w.ParserValidator == nil {
 		return nil
 	}
 
@@ -89,6 +94,13 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 			ctx.CommandSkipped = true
 			return nil
 		}
+	}
+	if err := w.validateReviewerGate(ctx, cmd, repoDir); err != nil {
+		ctx.CommandSkipped = true
+		return err
+	}
+	if len(preWorkflowHooks) == 0 {
+		return nil
 	}
 
 	var escapedArgs []string
@@ -119,6 +131,74 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 
 	ctx.Log.Info("Pre-workflow hooks completed successfully")
 
+	return nil
+}
+
+// ErrReviewerGate is returned before executable hooks when configured
+// approval or CODEOWNERS requirements are not satisfied.
+var ErrReviewerGate = errors.New("reviewer gate failed")
+
+func (w *DefaultPreWorkflowHooksCommandRunner) validateReviewerGate(ctx *command.Context, cmd *CommentCommand, repoDir string) error {
+	if cmd == nil || w.ParserValidator == nil || (ctx.API && ctx.Pull.Num <= 0 && ctx.SkipPRRequirements) {
+		return nil
+	}
+	repoCfg := valid.RepoCfg{}
+	repoCfgFile := w.GlobalCfg.RepoConfigFile(ctx.Pull.BaseRepo.ID())
+	hasRepoCfg, err := w.ParserValidator.HasRepoCfg(repoDir, repoCfgFile)
+	if err != nil {
+		return fmt.Errorf("%w: reading repository config: %v", ErrReviewerGate, err)
+	}
+	if hasRepoCfg {
+		repoCfg, err = w.ParserValidator.ParseRepoCfg(repoDir, w.GlobalCfg, ctx.Pull.BaseRepo.ID(), ctx.Pull.BaseBranch)
+		if err != nil {
+			return fmt.Errorf("%w: parsing repository config: %v", ErrReviewerGate, err)
+		}
+	}
+	repoCfg = w.InstanceSelector.Select(repoCfg)
+	if cmd.ProjectName != "" {
+		repoCfg.Projects = repoCfg.FindProjectsByExactName(cmd.ProjectName)
+	} else if cmd.RepoRelDir != "" {
+		repoCfg.Projects = repoCfg.FindProjectsByDir(cmd.RepoRelDir)
+	}
+
+	var requirements []string
+	addRequirements := func(merged valid.MergedProjectCfg) {
+		switch cmd.Name {
+		case command.Apply:
+			requirements = append(requirements, merged.ApplyRequirements...)
+		case command.Import:
+			requirements = append(requirements, merged.ImportRequirements...)
+		default:
+			requirements = append(requirements, merged.PlanRequirements...)
+		}
+	}
+	if len(repoCfg.Projects) == 0 {
+		addRequirements(w.GlobalCfg.DefaultProjCfg(ctx.Log, ctx.Pull.BaseRepo.ID(), DefaultRepoRelDir, DefaultWorkspace))
+	} else {
+		for _, project := range repoCfg.Projects {
+			addRequirements(w.GlobalCfg.MergeProjectCfg(ctx.Log, ctx.Pull.BaseRepo.ID(), project, repoCfg))
+		}
+	}
+	needsCodeOwners := slices.Contains(requirements, configraw.CodeOwnersRequirement)
+	needsStableApprover := slices.Contains(requirements, configraw.ApprovedRequirement) && w.InstanceSelector.Scope != nil && len(w.InstanceSelector.Scope.Approvers) > 0
+	if !needsCodeOwners && !needsStableApprover {
+		return nil
+	}
+	approvalStatus, err := w.VCSClient.PullIsApproved(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull)
+	if err != nil {
+		return fmt.Errorf("%w: fetching approvals: %v", ErrReviewerGate, err)
+	}
+	ctx.PullRequestStatus.ApprovalStatus = approvalStatus
+	handler := DefaultCommandRequirementHandler{VCSClient: w.VCSClient, InstanceScope: w.InstanceSelector.Scope}
+	if needsStableApprover && !handler.approvedRequirementSatisfied(command.ProjectContext{Pull: ctx.Pull, PullReqStatus: ctx.PullRequestStatus}) {
+		return fmt.Errorf("%w: no current approval from an allowed stable account ID", ErrReviewerGate)
+	}
+	if needsCodeOwners {
+		projectCtx := command.ProjectContext{Pull: ctx.Pull, PullReqStatus: ctx.PullRequestStatus, Log: ctx.Log}
+		if err := handler.validateCodeOwners(projectCtx); err != nil {
+			return fmt.Errorf("%w: %v", ErrReviewerGate, err)
+		}
+	}
 	return nil
 }
 

@@ -808,6 +808,8 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		WorkingDir:            workingDir,
 		VCSStatusName:         userConfig.VCSStatusName,
 		PlanRiskMaxUnapproved: planRiskMaxUnapproved,
+		VCSClient:             vcsClient,
+		InstanceScope:         instanceScope,
 		ProjectImpactResolver: events.NewUndivergedProjectImpactResolver(
 			parserValidator,
 			projectFinder,

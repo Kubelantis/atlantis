@@ -93,6 +93,45 @@ instances:
 	whPreWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
 }
 
+func TestRunPreHooks_ReviewerGateDeniesBeforeExecutableHook(t *testing.T) {
+	preWorkflowHooksSetup(t)
+	repoDir := t.TempDir()
+	Ok(t, os.WriteFile(filepath.Join(repoDir, valid.DefaultAtlantisFile), []byte(`
+version: 3
+projects:
+- name: prod
+  dir: envs/prod/app
+  plan_requirements: [approved]
+`), 0o600))
+	installation := instance.Installation{Instances: map[string]instance.Entry{
+		"prod": {OwnedDirs: []string{`^envs/prod(?:/|$)`}, Bot: "prod-bot", Approvers: []string{"allowed-id"}},
+	}}
+	scope, err := installation.Select("prod")
+	Ok(t, err)
+	pull := testdata.Pull
+	pull.BaseRepo = testdata.GithubRepo
+	pull.HeadCommit = "head"
+	ctx := &command.Context{Pull: pull, HeadRepo: testdata.GithubRepo, User: testdata.User, Log: logging.NewNoopLogger(t)}
+	preWh.InstanceSelector = events.InstanceProjectSelector{Scope: scope}
+	preWh.ParserValidator = &coreconfig.ParserValidator{}
+	preWh.ProjectFinder = &events.DefaultProjectFinder{}
+	preWh.GlobalCfg = valid.GlobalCfg{Repos: []valid.Repo{{
+		ID: testdata.GithubRepo.ID(), AllowedOverrides: []string{valid.PlanRequirementsKey}, PreWorkflowHooks: []*valid.WorkflowHook{{RunCommand: "must-not-run"}},
+	}}}
+	When(preWhWorkingDirLocker.TryLock(testdata.GithubRepo, pull.Num, events.DefaultWorkspace, events.DefaultRepoRelDir, "", command.Plan, events.WorkingDirLockMetadataForPull(pull))).ThenReturn(func() {}, nil)
+	When(preWhWorkingDir.Clone(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull), Eq(events.DefaultWorkspace))).ThenReturn(repoDir, nil)
+	When(preWhVCSClient.PullIsApproved(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull))).ThenReturn(models.ApprovalStatus{
+		IsApproved: true,
+		Approvals:  []models.PullApproval{{AccountID: "other-id", Username: "reviewer", HeadCommit: "head"}},
+	}, nil)
+
+	err = preWh.RunPreHooks(ctx, &events.CommentCommand{Name: command.Plan, RepoRelDir: "envs/prod/app"})
+
+	Assert(t, errors.Is(err, events.ErrReviewerGate), "expected reviewer gate error, got %v", err)
+	Assert(t, ctx.CommandSkipped, "reviewer denial did not stop command")
+	whPreWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
+}
+
 func newBool(b bool) *bool {
 	return &b
 }

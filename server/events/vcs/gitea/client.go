@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -282,12 +283,11 @@ func (c *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 		}
 
 		for _, review := range pullReviews {
-			if review.State == gitea.ReviewStateApproved {
-				approvalStatus.IsApproved = true
-				approvalStatus.ApprovedBy = review.Reviewer.UserName
-				approvalStatus.Date = review.Submitted
-
-				return approvalStatus, nil
+			if review.State == gitea.ReviewStateApproved && review.Reviewer != nil && !review.Stale && !strings.EqualFold(review.Reviewer.UserName, pull.Author) {
+				approvalStatus.Approvals = append(approvalStatus.Approvals, models.PullApproval{
+					AccountID: strconv.FormatInt(review.Reviewer.ID, 10), Username: review.Reviewer.UserName,
+					HeadCommit: review.CommitID, Date: review.Submitted,
+				})
 			}
 		}
 
@@ -297,6 +297,11 @@ func (c *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 		if page >= giteaPaginationEBreak {
 			break
 		}
+	}
+	if len(approvalStatus.Approvals) > 0 {
+		approvalStatus.IsApproved = true
+		approvalStatus.ApprovedBy = approvalStatus.Approvals[0].Username
+		approvalStatus.Date = approvalStatus.Approvals[0].Date
 	}
 
 	return approvalStatus, nil
