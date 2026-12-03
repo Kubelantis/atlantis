@@ -311,7 +311,7 @@ func (g *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 			continue
 		}
 		approvalStatus.Approvals = append(approvalStatus.Approvals, models.PullApproval{
-			AccountID: strconv.Itoa(approvedBy.User.ID), Username: approvedBy.User.Username, HeadCommit: pull.HeadCommit,
+			AccountID: strconv.Itoa(approvedBy.User.ID), Username: approvedBy.User.Username,
 		})
 	}
 	if len(approvalStatus.Approvals) > 0 {

@@ -176,7 +176,7 @@ func (g *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 
 		if review.GetVote() == azuredevops.VoteApproved || review.GetVote() == azuredevops.VoteApprovedWithSuggestions {
 			approvalStatus.Approvals = append(approvalStatus.Approvals, models.PullApproval{
-				AccountID: review.GetID(), Username: review.GetUniqueName(), HeadCommit: pull.HeadCommit,
+				AccountID: review.GetID(), Username: review.GetUniqueName(),
 			})
 		}
 	}

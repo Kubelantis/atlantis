@@ -189,11 +189,11 @@ func (b *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 		return approvalStatus, fmt.Errorf("response %q was missing fields: %w", string(resp), err)
 	}
 	for _, reviewer := range pullResp.Reviewers {
-		if *reviewer.Approved {
+		if reviewer.Approved != nil && *reviewer.Approved {
 			approvalStatus.IsApproved = true
 			if reviewer.User != nil && reviewer.User.ID != 0 && !strings.EqualFold(reviewer.User.Name, pull.Author) {
 				approvalStatus.Approvals = append(approvalStatus.Approvals, models.PullApproval{
-					AccountID: strconv.Itoa(reviewer.User.ID), Username: reviewer.User.Name, HeadCommit: pull.HeadCommit,
+					AccountID: strconv.Itoa(reviewer.User.ID), Username: reviewer.User.Name, HeadCommit: reviewer.LastReviewedCommit,
 				})
 			}
 		}

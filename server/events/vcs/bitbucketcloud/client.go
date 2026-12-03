@@ -238,7 +238,7 @@ func (b *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 				username = *participant.User.DisplayName
 			}
 			approvalStatus.Approvals = append(approvalStatus.Approvals, models.PullApproval{
-				AccountID: *participant.User.UUID, Username: username, HeadCommit: pull.HeadCommit,
+				AccountID: *participant.User.UUID, Username: username,
 			})
 		}
 	}

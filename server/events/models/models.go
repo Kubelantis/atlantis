@@ -192,8 +192,10 @@ type ApprovalStatus struct {
 // PullApproval identifies one current review approval. AccountID is the
 // provider's immutable user ID; HeadCommit ties the approval to a revision.
 type PullApproval struct {
-	AccountID  string
-	Username   string
+	AccountID string
+	Username  string
+	// HeadCommit is the commit the provider reports for this review. Leave it
+	// empty if the provider response does not identify the reviewed commit.
 	HeadCommit string
 	Date       time.Time
 	Teams      []string

@@ -53,6 +53,8 @@ Configure branch protection for the per-instance status names that the repositor
 
 When an instance declares `approvers`, the existing `approved` command requirement accepts only a current-head approval from one of those immutable account IDs and never counts the pull-request author.
 
+The strict `approved` and `code_owners` gates require the provider response to identify the commit reviewed. GitHub and Gitea supply it in review records, and Bitbucket Server/Data Center uses `lastReviewedCommit` when available. The GitLab, Bitbucket Cloud, and Azure DevOps approval responses currently used by Atlantis do not supply that evidence, so their approvals cannot satisfy these gates. The legacy `approved` requirement without an instance approver list still uses the provider's normal approval status.
+
 `code_owners` can be used in plan, apply, or import requirements:
 
 ```yaml
