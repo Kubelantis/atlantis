@@ -1,0 +1,11 @@
+vcsSecretName: example
+repoConfig: |
+  instance: prod
+  repos:
+    - id: /.*/
+instanceConfig: |
+  instances:
+    prod:
+      owned_dirs: ['^envs/prod(?:/|$)']
+      bot: prod-atlantis
+      approvers: ['123456']

@@ -100,6 +100,46 @@ func TestClient_GetModifiedFilesPagination(t *testing.T) {
 	Equals(t, []string{"file1.txt", "file2.txt", "file3.txt"}, files)
 }
 
+func TestClient_GetFileContent(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		branch      string
+		filename    string
+		wantFound   bool
+		wantContent string
+		wantErr     bool
+	}{
+		{name: "found on base branch", status: http.StatusOK, branch: "feature/base", filename: ".github/CODEOWNERS", wantFound: true, wantContent: "envs/prod/** @prod"},
+		{name: "absent", status: http.StatusNotFound, branch: "main", filename: "CODEOWNERS"},
+		{name: "unauthorized", status: http.StatusForbidden, branch: "main", filename: "CODEOWNERS", wantErr: true},
+		{name: "malformed path", status: http.StatusOK, branch: "main", filename: "../CODEOWNERS", wantErr: true},
+		{name: "missing branch", status: http.StatusOK, filename: "CODEOWNERS", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.branch == "feature/base" && !strings.Contains(r.RequestURI, "feature%2Fbase") {
+					t.Fatalf("request URI %q does not preserve encoded base branch", r.RequestURI)
+				}
+				w.WriteHeader(tt.status)
+				if tt.status == http.StatusOK {
+					_, _ = w.Write([]byte("envs/prod/** @prod"))
+				}
+			}))
+			defer server.Close()
+			client := bitbucketcloud.New(http.DefaultClient, "user", "pass", "", "runatlantis.io")
+			client.BaseURL = server.URL
+			found, content, err := client.GetFileContent(logging.NewNoopLogger(t), models.Repo{FullName: "owner/repo"}, tt.branch, tt.filename)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("GetFileContent() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			Equals(t, tt.wantFound, found)
+			Equals(t, tt.wantContent, string(content))
+		})
+	}
+}
+
 // If the "old" key in the list of files is nil we shouldn't error.
 func TestClient_GetModifiedFilesOldNil(t *testing.T) {
 	logger := logging.NewNoopLogger(t)

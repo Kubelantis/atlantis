@@ -6,6 +6,7 @@ Atlantis requires certain conditions be satisfied **before** `atlantis apply` an
 commands can be run:
 
 * [Approved](#approved) – requires pull requests to be approved by at least one user other than the author
+* [Code Owners](#code-owners) – requires current approvals from owners of matched modified files
 * [Mergeable](#mergeable) – requires pull requests to be able to be merged
 * [UnDiverged](#undiverged) - requires project files in pull requests to be ahead of the base branch
 
@@ -67,6 +68,22 @@ Each VCS provider has different rules around who can approve:
 To require **certain people** to approve the pull request, look at the
 [mergeable](#mergeable) requirement.
 :::
+
+### Code Owners
+
+The `code_owners` requirement reads `.github/CODEOWNERS`, `CODEOWNERS`, or `docs/CODEOWNERS` from the pull request's base branch. For every modified file matched by a rule, a listed user or team/group member must have approved the current pull-request head. The pull-request author, approvals without an immutable provider account ID, and approvals for an older head do not count.
+
+```yaml
+repos:
+- id: /.*/
+  plan_requirements: [code_owners]
+  apply_requirements: [code_owners, undiverged]
+  import_requirements: [code_owners]
+```
+
+The check runs before executable pre-workflow hooks. A missing or malformed CODEOWNERS file, a file-read error, or a membership lookup error fails closed. Modified files without a matching CODEOWNERS rule do not require an owner approval.
+
+In [path-owned instance mode](multi-instance-path-ownership.md), the installation map's `approvers` list additionally restricts the `approved` requirement to immutable account IDs.
 
 ### Mergeable
 

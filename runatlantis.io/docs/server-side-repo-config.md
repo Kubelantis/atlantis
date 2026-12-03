@@ -25,6 +25,10 @@ for an example.
 ## Example Server Side Repo
 
 ```yaml
+# instance selects an entry from --instance-config for path-owned instance
+# mode. Omit it to preserve legacy single-instance behavior.
+instance: prod
+
 # repos lists the config for specific repos.
 repos:
   # id can either be an exact repo ID or a regex.
@@ -102,6 +106,12 @@ repos:
   # id can also be an exact match.
 - id: github.com/myorg/specific-repo
 ```
+
+The top-level `instance` key requires `--instance-config` (or
+`ATLANTIS_INSTANCE_CONFIG`) and selects the installation's ownership rules,
+bot identity, executable name, and status prefix. See
+[Path-owned Atlantis instances](multi-instance-path-ownership.md) for the
+installation map and rollout procedure.
 
 ## Use Cases
 
@@ -542,9 +552,9 @@ repos:
 | inputs | [Inputs](#native-inputs) | none | no | Native inputs for the built-in steps: `var_files`, `vars`, `backend_config`, `env`, `extra_args`. |
 | tool | string | `terraform` | no | Runs the built-in steps with `terraform`, [`terragrunt`](#terragrunt) or [`cdktn`](#cdk-terrain). |
 | terraform_distribution | string | `--default-tf-distribution` | no | `terraform` or [`opentofu`](#opentofu). A project's `terraform_distribution` in `atlantis.yaml` takes precedence. |
-| plan_requirements | []string | none | no | Requirements that must be satisfied before `atlantis plan` can be run. Currently the only supported requirements are `approved`, `mergeable`, and `undiverged`. See [Command Requirements](command-requirements.md) for more details. |
-| apply_requirements | []string | none | no | Requirements that must be satisfied before `atlantis apply` can be run. Currently the only supported requirements are `approved`, `mergeable`, and `undiverged`. See [Command Requirements](command-requirements.md) for more details. |
-| import_requirements | []string | none | no | Requirements that must be satisfied before `atlantis import` can be run. Currently the only supported requirements are `approved`, `mergeable`, and `undiverged`. See [Command Requirements](command-requirements.md) for more details. |
+| plan_requirements | []string | none | no | Requirements that must be satisfied before `atlantis plan` can be run. Supported requirements are `approved`, `code_owners`, `mergeable`, and `undiverged`. See [Command Requirements](command-requirements.md) for more details. |
+| apply_requirements | []string | none | no | Requirements that must be satisfied before `atlantis apply` can be run. Supported requirements are `approved`, `code_owners`, `mergeable`, and `undiverged`. See [Command Requirements](command-requirements.md) for more details. |
+| import_requirements | []string | none | no | Requirements that must be satisfied before `atlantis import` can be run. Supported requirements are `approved`, `code_owners`, `mergeable`, and `undiverged`. See [Command Requirements](command-requirements.md) for more details. |
 | allowed_overrides | []string | none | no | A list of restricted keys that `atlantis.yaml` files can override. The supported keys are `plan_requirements`, `apply_requirements`, `import_requirements`, `delete_source_branch_on_merge`, `repo_locking`, `repo_locks`, `policy_check`, `silence_pr_comments`, `inputs` and `tool`. |
 | delete_source_branch_on_merge | bool | false | no | Whether or not to delete the source branch on merge. |
 | repo_locking | bool | false | no | (deprecated) Whether or not to get a lock. |
