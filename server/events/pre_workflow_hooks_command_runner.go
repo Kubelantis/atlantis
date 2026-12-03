@@ -5,9 +5,11 @@ package events
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/runatlantis/atlantis/server/core/config"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/runtime"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -34,6 +36,11 @@ type PreWorkflowHooksConfiguredChecker interface {
 
 // DefaultPreWorkflowHooksCommandRunner is the first step when processing a workflow hook commands.
 type DefaultPreWorkflowHooksCommandRunner struct {
+	InstanceSelector      InstanceProjectSelector
+	ParserValidator       *config.ParserValidator
+	ProjectFinder         ProjectFinder
+	AutoDetectModuleFiles string
+	AutoDiscoverMode      string
 	VCSClient             vcs.Client                    `validate:"required"`
 	WorkingDirLocker      WorkingDirLocker              `validate:"required"`
 	WorkingDir            WorkingDir                    `validate:"required"`
@@ -45,6 +52,13 @@ type DefaultPreWorkflowHooksCommandRunner struct {
 
 // RunPreHooks runs pre_workflow_hooks when PR is opened or updated.
 func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context, cmd *CommentCommand) error {
+	if cmd != nil && cmd.RepoRelDir != "" {
+		if err := w.InstanceSelector.AuthorizeDir(cmd.RepoRelDir); err != nil {
+			ctx.Log.Debug("ignoring pre-workflow hooks for foreign project directory %q", cmd.RepoRelDir)
+			ctx.CommandSkipped = true
+			return nil
+		}
+	}
 	preWorkflowHooks := w.preWorkflowHooks(ctx)
 
 	// short circuit any other calls if there are no pre-hooks configured
@@ -64,6 +78,17 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 	repoDir, err := w.WorkingDir.Clone(ctx.Log, ctx.HeadRepo, ctx.Pull, DefaultWorkspace)
 	if err != nil {
 		return err
+	}
+	if w.InstanceSelector.Scope != nil {
+		hasOwnedWork, err := w.hasOwnedWork(ctx, cmd, repoDir)
+		if err != nil {
+			return err
+		}
+		if !hasOwnedWork {
+			ctx.Log.Debug("ignoring pre-workflow hooks because instance %q has no affected projects", w.InstanceSelector.Scope.Name)
+			ctx.CommandSkipped = true
+			return nil
+		}
 	}
 
 	var escapedArgs []string
@@ -95,6 +120,55 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 	ctx.Log.Info("Pre-workflow hooks completed successfully")
 
 	return nil
+}
+
+func (w *DefaultPreWorkflowHooksCommandRunner) hasOwnedWork(ctx *command.Context, cmd *CommentCommand, repoDir string) (bool, error) {
+	if w.ParserValidator == nil || w.ProjectFinder == nil {
+		return false, fmt.Errorf("instance preflight is not configured")
+	}
+	repoCfg := valid.RepoCfg{}
+	repoCfgFile := w.GlobalCfg.RepoConfigFile(ctx.Pull.BaseRepo.ID())
+	hasRepoCfg, err := w.ParserValidator.HasRepoCfg(repoDir, repoCfgFile)
+	if err != nil {
+		return false, err
+	}
+	if hasRepoCfg {
+		repoCfg, err = w.ParserValidator.ParseRepoCfg(repoDir, w.GlobalCfg, ctx.Pull.BaseRepo.ID(), ctx.Pull.BaseBranch)
+		if err != nil {
+			return false, err
+		}
+	}
+	if ctx.API && ctx.Pull.Num <= 0 {
+		return true, nil
+	}
+	modifiedFiles, err := w.VCSClient.GetModifiedFiles(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull)
+	if err != nil {
+		return false, err
+	}
+	moduleInfo, moduleErr := FindModuleProjects(repoDir, w.AutoDetectModuleFiles)
+	if moduleErr != nil {
+		ctx.Log.Warn("error(s) loading project module dependencies during instance preflight: %s", moduleErr)
+	}
+
+	autodiscover := false
+	if global := w.GlobalCfg.RepoAutoDiscoverCfg(ctx.Pull.BaseRepo.ID()); global != nil {
+		autodiscover = repoCfg.AutoDiscoverEnabled(global.Mode)
+	} else if repoCfg.AutoDiscover != nil {
+		autodiscover = repoCfg.AutoDiscoverEnabled(repoCfg.AutoDiscover.Mode)
+	} else {
+		mode := valid.AutoDiscoverMode(w.AutoDiscoverMode)
+		if mode == "" {
+			mode = valid.AutoDiscoverAutoMode
+		}
+		autodiscover = repoCfg.AutoDiscoverEnabled(mode)
+	}
+
+	for _, modifiedFile := range modifiedFiles {
+		if filepath.Clean(modifiedFile) == filepath.Clean(repoCfgFile) && len(w.InstanceSelector.Select(repoCfg).Projects) > 0 {
+			return true, nil
+		}
+	}
+	return w.InstanceSelector.HasOwnedWork(ctx.Log, w.ProjectFinder, modifiedFiles, repoCfg, repoDir, moduleInfo, autodiscover, cmd)
 }
 
 func (w *DefaultPreWorkflowHooksCommandRunner) HasPreWorkflowHooks(ctx *command.Context) bool {

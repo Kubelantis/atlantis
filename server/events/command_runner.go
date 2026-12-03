@@ -248,6 +248,9 @@ func (c *DefaultCommandRunner) RunAutoplanCommandWithContext(traceCtx context.Co
 	}
 
 	preWorkflowHooksErr := c.PreWorkflowHooksCommandRunner.RunPreHooks(ctx, cmd)
+	if ctx.CommandSkipped {
+		return
+	}
 
 	if preWorkflowHooksErr != nil {
 		if c.FailOnPreWorkflowHookError {
@@ -567,6 +570,9 @@ func (c *DefaultCommandRunner) RunCommentCommandWithContext(traceCtx context.Con
 
 	preWorkflowHooksMayUpdateRepo := preWorkflowHooksConfigured(c.PreWorkflowHooksCommandRunner, ctx)
 	preWorkflowHooksErr := c.PreWorkflowHooksCommandRunner.RunPreHooks(ctx, cmd)
+	if ctx.CommandSkipped {
+		return
+	}
 	if targetInitiallyIgnored {
 		ctx.CommandSkipped = false
 		if !preWorkflowHooksMayUpdateRepo {

@@ -684,10 +684,15 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		AtlantisVersion: config.AtlantisVersion,
 	}
 	preWorkflowHooksCommandRunner := &events.DefaultPreWorkflowHooksCommandRunner{
-		VCSClient:        vcsClient,
-		GlobalCfg:        globalCfg,
-		WorkingDirLocker: workingDirLocker,
-		WorkingDir:       workingDir,
+		InstanceSelector:      events.InstanceProjectSelector{Scope: instanceScope},
+		ParserValidator:       parserValidator,
+		ProjectFinder:         &events.DefaultProjectFinder{},
+		AutoDetectModuleFiles: userConfig.AutoplanModulesFromProjects,
+		AutoDiscoverMode:      userConfig.AutoDiscoverModeFlag,
+		VCSClient:             vcsClient,
+		GlobalCfg:             globalCfg,
+		WorkingDirLocker:      workingDirLocker,
+		WorkingDir:            workingDir,
 		PreWorkflowHookRunner: runtime.DefaultPreWorkflowHookRunner{
 			OutputHandler: projectCmdOutputHandler,
 		},
@@ -762,6 +767,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.SharePlanDir,
 		pullReqStatusFetcher,
 	)
+	projectCommandBuilder.SetInstanceScope(instanceScope)
 
 	showStepRunner, err := runtime.NewShowStepRunner(terraformClient, defaultTfDistribution, defaultTfVersion)
 

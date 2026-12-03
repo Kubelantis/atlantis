@@ -4,11 +4,20 @@
 package events
 
 import (
+	"github.com/runatlantis/atlantis/server/core/instance"
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/logging"
 	"github.com/runatlantis/atlantis/server/metrics"
 	tally "github.com/uber-go/tally/v4"
 )
+
+// SetInstanceScope applies the selected operator-owned scope to the wrapped
+// concrete builder.
+func (b *InstrumentedProjectCommandBuilder) SetInstanceScope(scope *instance.Scope) {
+	if scoped, ok := b.ProjectCommandBuilder.(interface{ SetInstanceScope(*instance.Scope) }); ok {
+		scoped.SetInstanceScope(scope)
+	}
+}
 
 type InstrumentedProjectCommandBuilder struct {
 	ProjectCommandBuilder
