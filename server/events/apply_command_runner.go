@@ -84,6 +84,24 @@ type ApplyCommandRunner struct {
 }
 
 func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
+	a.run(ctx, cmd, nil)
+}
+
+// runWithPostHooks keeps the normal post-hook path for applies that don't
+// reach automerge. Before automerge, the hook runs with the pull lock still
+// held and before the VCS can close the pull or delete its branch.
+func (a *ApplyCommandRunner) runWithPostHooks(ctx *command.Context, cmd *CommentCommand, postHooks PostWorkflowHooksCommandRunner) {
+	hooksRan := false
+	a.run(ctx, cmd, func() error {
+		hooksRan = true
+		return postHooks.RunPostHooks(ctx, cmd)
+	})
+	if !hooksRan && !ctx.CommandSkipped {
+		postHooks.RunPostHooks(ctx, cmd) // nolint: errcheck
+	}
+}
+
+func (a *ApplyCommandRunner) run(ctx *command.Context, cmd *CommentCommand, beforeMerge func() error) {
 	var err error
 	baseRepo := ctx.Pull.BaseRepo
 	pull := ctx.Pull
@@ -289,6 +307,12 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	}
 
 	if a.autoMerger.automergeEnabled(projectCmds) && !cmd.AutoMergeDisabled {
+		if beforeMerge != nil {
+			if err := beforeMerge(); err != nil {
+				ctx.Log.Warn("not automerging because post-workflow hooks failed: %s", err)
+				return
+			}
+		}
 		if len(a.disableAutomergeLabel) > 0 {
 			labels, err := a.vcsClient.GetPullLabels(ctx.Log, baseRepo, pull)
 			if err != nil {
@@ -296,6 +320,21 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 				return
 			} else if slices.Contains(labels, a.disableAutomergeLabel) {
 				ctx.Log.Info("pull/merge request has disable automerge label %q so not automerging", a.disableAutomergeLabel)
+				return
+			}
+		}
+		if beforeMerge != nil {
+			afterHooks, err := a.refreshLivePullIdentity(ctx)
+			if err != nil {
+				ctx.Log.Warn("not automerging because the pull request could not be verified after post-workflow hooks: %s", err)
+				return
+			}
+			if afterHooks.State != models.OpenPullState {
+				ctx.Log.Warn("not automerging because the pull request closed during post-workflow hooks")
+				return
+			}
+			if err := livePullIdentityChangedDuringApply(currentPull, afterHooks); err != nil {
+				ctx.Log.Warn("not automerging because %s", err)
 				return
 			}
 		}

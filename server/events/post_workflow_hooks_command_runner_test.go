@@ -98,6 +98,21 @@ func TestRunPostHooks_InstanceChecksNativeRequirementsAgain(t *testing.T) {
 	whPostWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
 }
 
+func TestRunPostHooks_IgnoresPlanOnlyHookBeforeApplyPreflight(t *testing.T) {
+	postWorkflowHooksSetup(t)
+	pull := testdata.Pull
+	pull.BaseRepo = testdata.GithubRepo
+	ctx := &command.Context{Pull: pull, HeadRepo: pull.BaseRepo, Log: logging.NewNoopLogger(t)}
+	postWh.GlobalCfg = valid.GlobalCfg{Repos: []valid.Repo{{
+		ID: pull.BaseRepo.ID(), PostWorkflowHooks: []*valid.WorkflowHook{{RunCommand: "must-not-run", Commands: "plan"}},
+	}}}
+	When(postWhWorkingDirLocker.TryLock(pull.BaseRepo, pull.Num, events.DefaultWorkspace, events.DefaultRepoRelDir, "", command.Apply, events.WorkingDirLockMetadataForPull(pull))).ThenReturn(nil, errors.New("workspace unavailable"))
+
+	Ok(t, postWh.RunPostHooks(ctx, &events.CommentCommand{Name: command.Apply}))
+
+	postWhWorkingDir.VerifyWasCalled(Never()).Clone(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[string]())
+}
+
 func TestRunPostHooks_Clone(t *testing.T) {
 
 	log := logging.NewNoopLogger(t)

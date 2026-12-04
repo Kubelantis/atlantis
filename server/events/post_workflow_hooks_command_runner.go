@@ -5,6 +5,7 @@ package events
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -49,8 +50,10 @@ func (w *DefaultPostWorkflowHooksCommandRunner) RunPostHooks(ctx *command.Contex
 		}
 	}
 
-	// short circuit any other calls if there are no post-hooks configured
-	if len(postWorkflowHooks) == 0 {
+	// A hook for another command must not trigger a checkout or gate check.
+	if !slices.ContainsFunc(postWorkflowHooks, func(hook *valid.WorkflowHook) bool {
+		return postHookMatchesCommand(hook, cmd.Name.String())
+	}) {
 		return nil
 	}
 
@@ -102,6 +105,10 @@ func (w *DefaultPostWorkflowHooksCommandRunner) RunPostHooks(ctx *command.Contex
 	return nil
 }
 
+func postHookMatchesCommand(hook *valid.WorkflowHook, commandName string) bool {
+	return hook.Commands == "" || strings.Contains(hook.Commands, commandName)
+}
+
 func (w *DefaultPostWorkflowHooksCommandRunner) runHooks(
 	ctx models.WorkflowHookCommandContext,
 	postWorkflowHooks []*valid.WorkflowHook,
@@ -119,7 +126,7 @@ func (w *DefaultPostWorkflowHooksCommandRunner) runHooks(
 
 		ctx.Log.Debug("Processing post workflow hook '%s', Command '%s', Target commands [%s]",
 			ctx.HookDescription, ctx.CommandName, hook.Commands)
-		if hook.Commands != "" && !strings.Contains(hook.Commands, ctx.CommandName) {
+		if !postHookMatchesCommand(hook, ctx.CommandName) {
 			ctx.Log.Debug("Skipping post workflow hook '%s' as command '%s' is not in Commands [%s]",
 				ctx.HookDescription, ctx.CommandName, hook.Commands)
 			continue

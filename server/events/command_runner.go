@@ -627,6 +627,10 @@ func (c *DefaultCommandRunner) RunCommentCommandWithContext(traceCtx context.Con
 		ctx.Log.Err("'fail-on-pre-workflow-hook-error' not set so running %s command.", cmd.Name.String())
 	}
 
+	if applyRunner, ok := cmdRunner.(*ApplyCommandRunner); ok {
+		applyRunner.runWithPostHooks(ctx, cmd, c.PostWorkflowHooksCommandRunner)
+		return
+	}
 	cmdRunner.Run(ctx, cmd)
 	if ctx.CommandSkipped {
 		return
