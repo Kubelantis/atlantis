@@ -21,7 +21,7 @@ Other findings from the code still apply whatever the layout:
 - **Commands reach every instance.** The VCS delivers every event to each webhook, and every server accepts the hard-coded alias `run` besides its own executable name and `@<bot user>` (`CommentParser.Parse`).
 - **Hooks run before approval.** Pre-workflow hooks run in a clone of the pull request's head, with the server's credentials, before any project is built or any requirement checked. Post-workflow hooks run after every autoplan. Terragrunt and CDK Terrain discovery wait only for `approved`.
 - **Targeted commands reach any directory.** `plan -d <dir>` builds a default project for a directory that isn't configured.
-- **No code-owner gate on Bitbucket Cloud.** Atlantis's `approved` counts any approval but the author's. `PullIsMergeable` on Bitbucket Cloud only checks for merge conflicts, so no combination of today's requirements waits for a code owner.
+- **VCS review capabilities differ.** Atlantis's `approved` uses the VCS approval result, and `mergeable` uses the provider's mergeability result. GitHub and eligible GitLab tiers can enforce CODEOWNERS approval in their native branch rules. Bitbucket Cloud CODEOWNERS selects reviewers, while Atlantis's current Bitbucket Cloud `PullIsMergeable` checks only for merge conflicts.
 
 - **Names must be unique across the installation.** Each instance sees only its own config, so a duplicate instance name, a colliding `--executable-name`, a shared bot user or overlapping directories would go unnoticed, and one comment could reach two instances.
 
@@ -40,7 +40,7 @@ Run one Atlantis instance per environment. Each instance owns directories, set i
 instances:
   dev:     { owned_dirs: ['^envs/dev/'],     bot: atlantis-dev-bot }
   staging: { owned_dirs: ['^envs/staging/'], bot: atlantis-stg-bot }
-  prod:    { owned_dirs: ['^envs/prod/'],    bot: atlantis-prod-bot, approvers: ['{4f1c…}'] }
+  prod:    { owned_dirs: ['^envs/prod/'],    bot: atlantis-prod-bot }
 ```
 
 - **Names can't repeat.** They are map keys, and Atlantis's YAML parser rejects a repeated key (`mapping key "prod" already defined`). The command (`atlantis-<name>`) and the commit status name are derived from the key, so they can't collide either.
@@ -57,9 +57,9 @@ repos:
   autodiscover:
     mode: enabled
     ignore_paths: ['envs/prod/modules/**']
-  plan_requirements:   [approved, code_owners]
-  apply_requirements:  [approved, code_owners, undiverged]
-  import_requirements: [approved, code_owners, undiverged]
+  plan_requirements:   [approved, mergeable]
+  apply_requirements:  [approved, mergeable, undiverged]
+  import_requirements: [approved, mergeable, undiverged]
   allowed_overrides: []
 ```
 
@@ -69,16 +69,19 @@ Without `instance`, a server behaves as today. With it, the server:
 - **owns directories, not tags.** Its projects are those in its `owned_dirs`: discovered there from the pull request's changes, or listed in `atlantis.yaml` under them. Projects outside `owned_dirs` are ignored, whatever `atlantis.yaml` says;
 - **ignores pull requests it owns nothing in.** No clone where the VCS can read files without one, no hooks, no plan, no comment;
 - **refuses targeted commands outside its directories.** `-d` or `-p` must name an owned project;
-- **waits for the reviewer gate** before pre-workflow hooks, tool discovery and plans, as below.
+- **waits for its configured plan requirements** before pre-workflow hooks, tool discovery and plans, as below.
 
 **`atlantis.yaml` is optional.** It stays standard upstream syntax and holds per-project settings, such as a Terraform version or `when_modified`. A listed project takes precedence over a discovered one in the same directory, as autodiscovery already works. Ownership never comes from it.
 
-**Reviewer approval.** Two new ways to require a designated reviewer, the same on every VCS; an organization uses either or both:
+**VCS approval.** Instance mode keeps Atlantis's existing `approved`, `mergeable` and `undiverged` requirements. It does not add an Atlantis-specific approver list, parse CODEOWNERS or create another approval workflow. The VCS remains the authority for reviewer identity, CODEOWNERS matching, approval dismissal and approval validity after a new commit.
 
-- a `code_owners` requirement for `plan_requirements`, `apply_requirements` and `import_requirements`. Every changed file that has owners needs an approval from one of them. Owners come from `CODEOWNERS` on the base branch, so a pull request can't change its own owners;
-- the `approvers` list in the instance's entry, of stable account IDs. With it set, `approved` counts only those accounts.
+Operators configure the corresponding native policy for each protected environment:
 
-Neither counts the author's approval. The gate covers plans, pre- and post-workflow hooks and tool discovery, so no pull request code runs with an instance's credentials before that review.
+- on GitHub, branch protection or a ruleset requires review from Code Owners;
+- on GitLab Premium or Ultimate, the target branch is protected and required Code Owner approval is enabled;
+- on Bitbucket Cloud, CODEOWNERS selects reviewers but does not by itself prove that an owner approved. Operators must configure a native merge check that enforces the required review. Until the Bitbucket Cloud client can observe that check through `mergeable`, instance mode provides ordinary `approved` gating but does not attest to Code Owner approval.
+
+Atlantis evaluates the configured plan requirements before pre- and post-workflow hooks, tool discovery and plans. If it cannot obtain their current state, it fails closed and runs no repository-controlled process. The VCS policy must cover every managed path and invalidate approvals after a new commit when that is required by the organization.
 
 **Operator rules.**
 
@@ -90,16 +93,16 @@ Neither counts the author's approval. The gate covers plans, pre- and post-workf
 **Fork work, in order, all opt-in:**
 
 1. instance mode and the installation map: the map and its startup checks, the derived executable and status names, `run` off, `owned_dirs` filtering of discovered and listed projects, ignoring pull requests the instance owns nothing in, and targeted commands limited to owned projects;
-2. the reviewer gate: `code_owners` and `approvers`, covering plans, hooks and tool discovery;
+2. the pre-execution requirements gate, applying existing plan requirements to hooks and tool discovery as well as plans;
 3. `atlantis validate-instances`, and the same checks in the chart;
 4. Bitbucket Cloud `GetFileContent`, so an instance can tell whether it owns anything without cloning.
 
 **Rollout.**
 
 1. Accept this ADR and build items 1 to 3, with a test for each finding in Context.
-2. Add `CODEOWNERS` entries for `envs/<env>/**`, write `installation.yaml`, and run `atlantis validate-instances` in the deployment repository's CI.
+2. Add VCS-enforced `CODEOWNERS` entries for `envs/<env>/**`, configure approval invalidation after new commits, write `installation.yaml`, and run `atlantis validate-instances` in the deployment repository's CI.
 3. Deploy dev and staging with instance mode beside the current Atlantis, and compare plans on real pull requests.
-4. Deploy prod with the reviewer gate in its own cluster or account, one directory group at a time.
+4. Deploy prod with the pre-execution requirements gate in its own cluster or account, one directory group at a time.
 5. Retire the shared instance and its broad credentials.
 
 **Alternatives considered.**
@@ -108,6 +111,7 @@ Neither counts the author's approval. The gate covers plans, pre- and post-workf
 - **One shared command with path-owned autodiscovery.** Safe if `apply`, `unlock` and `import` always need `-p` or `-d`, but engineers then type a project for every apply, and the history shows less about which environment a command targeted.
 - **Tagged projects with per-instance commands.** It keeps the listing and tagging work without the ownership benefit.
 - **Distinct executable names only (ADR 0010).** The `run` alias, hooks before approval and targeted commands outside the instance stay open.
+- **Atlantis-specific CODEOWNERS or approver lists.** These duplicate VCS governance and create a second approval lifecycle. Instance mode instead consumes the existing VCS approval and mergeability decisions.
 
 ## Consequences
 
@@ -116,7 +120,7 @@ Neither counts the author's approval. The gate covers plans, pre- and post-workf
 - New services are picked up without editing `atlantis.yaml`.
 - A pull request that touches several environments needs one command per instance, for example `atlantis-dev apply` and `atlantis-prod apply`.
 - A directory under no instance's `owned_dirs` is planned by no one. That's intended for directories outside the environments, and a reason to review `owned_dirs` when adding a new top-level directory.
-- Prod depends on one opt-in fork feature, instance mode, plus the reviewer gate. Three instances to run, each with its own VCS identity and credentials.
+- Prod depends on one opt-in fork feature, instance mode, including the pre-execution requirements gate. Three instances to run, each with its own VCS identity and credentials.
 - On Bitbucket Cloud, instances clone to check ownership until `GetFileContent` is implemented. Cloning runs no pull request code.
 - `atlantis.yaml` stays portable to upstream Atlantis; only server config uses fork-only keys.
 - Adding, renaming or removing an instance means editing `installation.yaml` and redeploying every instance, since each checks the whole map at startup.
@@ -124,7 +128,6 @@ Neither counts the author's approval. The gate covers plans, pre- and post-workf
 - This supersedes ADR 0011.
 - Open:
   - commit statuses for pull requests an instance owns nothing in, which required checks may need;
-  - API requests: instance mode must apply ownership and the reviewer gate to the API too. Keep the API off on prod until then;
-  - approvals given before the latest push: count them only if the VCS resets approvals on new commits, or have the gate ignore them;
-  - whether Bitbucket Cloud's API can list a workspace group's members for `CODEOWNERS`;
+  - API requests: instance mode must apply ownership and the pre-execution requirements gate to the API too. Keep the API off on prod until then;
+  - observing Bitbucket Cloud's native owner-approval enforcement through `mergeable`; until then, the stronger Code Owner guarantee is unavailable there;
   - separate plan and apply credentials, since native `env` applies to every step.
