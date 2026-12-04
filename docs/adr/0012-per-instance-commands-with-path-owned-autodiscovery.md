@@ -67,8 +67,8 @@ Without `instance`, a server behaves as today. With it, the server:
 
 - **answers to its own command only.** Its executable name is `atlantis-<name>` unless its entry sets another; it also accepts `@<bot user>`, and not the `run` alias. `atlantis-prod apply` can only ever reach prod;
 - **owns directories, not tags.** Its projects are those in its `owned_dirs`: discovered there from the pull request's changes, or listed in `atlantis.yaml` under them. Projects outside `owned_dirs` are ignored, whatever `atlantis.yaml` says;
-- **ignores pull requests it owns nothing in.** No clone where the VCS can read files without one, no hooks, no plan, no comment;
-- **refuses targeted commands outside its directories.** `-d` or `-p` must name an owned project;
+- **reports foreign-only pull requests as validated no work.** It runs no hooks or plans and posts no comment. Unless no-project statuses are silenced, its plan, policy-check and apply contexts succeed with `No projects owned by instance "<name>" are affected.` so required checks can complete;
+- **refuses targeted commands outside its directories.** `-d` or `-p` must name an owned project. An explicit foreign target receives an ownership error before repository hooks run and never becomes a successful `0/0` result;
 - **waits for its configured plan requirements** before pre-workflow hooks, tool discovery and plans, as below.
 
 **`atlantis.yaml` is optional.** It stays standard upstream syntax and holds per-project settings, such as a Terraform version or `when_modified`. A listed project takes precedence over a discovered one in the same directory, as autodiscovery already works. Ownership never comes from it.
@@ -92,7 +92,7 @@ Atlantis evaluates the configured plan requirements before pre- and post-workflo
 
 **Fork work, in order, all opt-in:**
 
-1. instance mode and the installation map: the map and its startup checks, the derived executable and status names, `run` off, `owned_dirs` filtering of discovered and listed projects, ignoring pull requests the instance owns nothing in, and targeted commands limited to owned projects;
+1. instance mode and the installation map: the map and its startup checks, the derived executable and status names, `run` off, `owned_dirs` filtering of discovered and listed projects, ownership-specific successful no-work statuses, and targeted commands limited to owned projects with explicit denial messages;
 2. the pre-execution requirements gate, applying existing plan requirements to hooks and tool discovery as well as plans;
 3. `atlantis validate-instances`, and the same checks in the chart;
 4. Bitbucket Cloud `GetFileContent`, so an instance can tell whether it owns anything without cloning.
@@ -119,6 +119,8 @@ Atlantis evaluates the configured plan requirements before pre- and post-workflo
 - A comment reaches one instance, so one command can't change several environments, and the history shows which environment each command targeted.
 - New services are picked up without editing `atlantis.yaml`.
 - A pull request that touches several environments needs one command per instance, for example `atlantis-dev apply` and `atlantis-prod apply`.
+- A foreign-only pull request keeps an instance's required checks green with an ownership-specific no-work description. Existing no-project status silence settings still suppress those statuses.
+- An explicit command for a foreign `-p` or `-d` is an error, produces no successful empty status and runs no repository-controlled hook.
 - A directory under no instance's `owned_dirs` is planned by no one. That's intended for directories outside the environments, and a reason to review `owned_dirs` when adding a new top-level directory.
 - Prod depends on one opt-in fork feature, instance mode, including the pre-execution requirements gate. Three instances to run, each with its own VCS identity and credentials.
 - On Bitbucket Cloud, instances clone to check ownership until `GetFileContent` is implemented. Cloning runs no pull request code.
@@ -127,7 +129,6 @@ Atlantis evaluates the configured plan requirements before pre- and post-workflo
 - Two servers deployed from the same entry with the same identity aren't caught: they act as one instance with extra replicas, not as a naming conflict.
 - This supersedes ADR 0011.
 - Open:
-  - commit statuses for pull requests an instance owns nothing in, which required checks may need;
   - API requests: instance mode must apply ownership and the pre-execution requirements gate to the API too. Keep the API off on prod until then;
   - observing Bitbucket Cloud's native owner-approval enforcement through `mergeable`; until then, the stronger Code Owner guarantee is unavailable there;
   - separate plan and apply credentials, since native `env` applies to every step.
