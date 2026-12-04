@@ -577,6 +577,13 @@ func (c *DefaultCommandRunner) RunCommentCommandWithContext(traceCtx context.Con
 		return
 	}
 
+	if c.InstanceScope != nil && cmd.Name == command.Unlock {
+		// Unlock cleans up stored locks by owned path. It needs no checkout,
+		// plan approval, or repository workflow hooks.
+		cmdRunner.Run(ctx, cmd)
+		return
+	}
+
 	preWorkflowHooksMayUpdateRepo := preWorkflowHooksConfigured(c.PreWorkflowHooksCommandRunner, ctx)
 	preWorkflowHooksErr := c.PreWorkflowHooksCommandRunner.RunPreHooks(ctx, cmd)
 	if ctx.CommandSkipped {

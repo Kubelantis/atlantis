@@ -65,6 +65,8 @@ Configure Code Owner approval and approval dismissal after new commits in the VC
 
 Check whether a required Atlantis status blocks the provider's mergeability result before enabling `mergeable` for plan. A check that depends on the plan itself can prevent the first plan from running.
 
+An authorized `atlantis-<instance> unlock` releases only that instance's locks, based on the stored project paths. It can release old locks after the PR diff changes and does not need plan approval or run workflow hooks.
+
 ## Helm chart
 
 The chart's `instanceConfig` value writes `/etc/atlantis/instances.yaml` and sets `ATLANTIS_INSTANCE_CONFIG`. Select the instance in `repoConfig`:
