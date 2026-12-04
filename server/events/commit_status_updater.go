@@ -63,6 +63,10 @@ func (d *DefaultCommitStatusUpdater) UpdateCombinedCount(logger logging.SimpleLo
 	src := truncateContext(fmt.Sprintf("%s/%s", d.StatusName, cmdName.String()))
 
 	var descrip string
+	if counts.NoOwnedWorkInstance != "" {
+		descrip = fmt.Sprintf("No projects owned by instance %q are affected.", counts.NoOwnedWorkInstance)
+		return d.Client.UpdateStatus(logger, repo, pull, status, src, descrip, "")
+	}
 	switch cmdName {
 	case command.Apply:
 		switch {

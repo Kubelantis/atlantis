@@ -22,10 +22,17 @@ import (
 // operator-owned directory boundary.
 type ErrInstanceScopeDenied struct {
 	Instance string
+	Project  string
 	Dir      string
 }
 
 func (e *ErrInstanceScopeDenied) Error() string {
+	if e.Project != "" && e.Dir != "" {
+		return fmt.Sprintf("instance %q does not own project %q in directory %q", e.Instance, e.Project, e.Dir)
+	}
+	if e.Project != "" {
+		return fmt.Sprintf("instance %q does not own project %q", e.Instance, e.Project)
+	}
 	return fmt.Sprintf("instance %q does not own project directory %q", e.Instance, e.Dir)
 }
 
@@ -110,12 +117,17 @@ func (s InstanceProjectSelector) HasOwnedWork(
 		return s.Scope.OwnsDir(cmd.RepoRelDir), nil
 	}
 	if cmd != nil && cmd.ProjectName != "" {
-		for _, project := range repoCfg.FindProjectsByName(cmd.ProjectName) {
+		matchingProjects := repoCfg.FindProjectsByName(cmd.ProjectName)
+		for _, project := range matchingProjects {
 			if s.Scope.OwnsDir(project.Dir) {
 				return true, nil
 			}
 		}
-		return false, nil
+		denied := &ErrInstanceScopeDenied{Instance: s.Scope.Name, Project: cmd.ProjectName}
+		if len(matchingProjects) > 0 {
+			denied.Dir = matchingProjects[0].Dir
+		}
+		return false, denied
 	}
 
 	ownedCfg := s.Select(repoCfg)

@@ -110,6 +110,19 @@ func preWorkflowHooksConfigured(runner PreWorkflowHooksCommandRunner, ctx *comma
 	return ok && checker.HasPreWorkflowHooks(ctx)
 }
 
+func (c *DefaultCommandRunner) commentInstanceScopeDenied(ctx *command.Context, cmd *CommentCommand, err error) bool {
+	var denied *ErrInstanceScopeDenied
+	if !errors.As(err, &denied) {
+		return false
+	}
+	ctx.Log.Warn("instance scope denied: %s", denied)
+	errMsg := fmt.Sprintf("```\nError: %s\n```", denied)
+	if commentErr := c.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, errMsg, cmd.Name.String()); commentErr != nil {
+		ctx.Log.Warn("unable to comment on instance scope denial: %s", commentErr)
+	}
+	return true
+}
+
 // DefaultCommandRunner is the first step when processing a comment command.
 type DefaultCommandRunner struct {
 	InstanceScope *instance.Scope
@@ -586,6 +599,9 @@ func (c *DefaultCommandRunner) RunCommentCommandWithContext(traceCtx context.Con
 
 	preWorkflowHooksMayUpdateRepo := preWorkflowHooksConfigured(c.PreWorkflowHooksCommandRunner, ctx)
 	preWorkflowHooksErr := c.PreWorkflowHooksCommandRunner.RunPreHooks(ctx, cmd)
+	if c.commentInstanceScopeDenied(ctx, cmd, preWorkflowHooksErr) {
+		return
+	}
 	if ctx.CommandSkipped {
 		return
 	}

@@ -138,8 +138,12 @@ func TestInstanceProjectSelectorFindsOwnedNamedWork(t *testing.T) {
 		t.Fatalf("HasOwnedWork(prod) = %v, %v", owned, err)
 	}
 	owned, err = selector.HasOwnedWork(logging.NewNoopLogger(t), &events.DefaultProjectFinder{}, nil, repoCfg, "", nil, false, &events.CommentCommand{Name: command.Plan, ProjectName: "dev"})
-	if err != nil || owned {
+	var denied *events.ErrInstanceScopeDenied
+	if owned || !errors.As(err, &denied) {
 		t.Fatalf("HasOwnedWork(dev) = %v, %v", owned, err)
+	}
+	if denied.Project != "dev" || denied.Dir != "envs/dev/app" {
+		t.Fatalf("scope denial = %#v", denied)
 	}
 }
 
@@ -236,7 +240,7 @@ func TestProjectCommandBuilderRejectsForeignTargetBeforeClone(t *testing.T) {
 	}
 }
 
-func TestPreWorkflowHooksSkipForeignTargetBeforeClone(t *testing.T) {
+func TestPreWorkflowHooksRejectForeignTargetBeforeClone(t *testing.T) {
 	selector := events.InstanceProjectSelector{Scope: prodScope(t)}
 	repo := models.Repo{FullName: "org/repo", VCSHost: models.VCSHost{Hostname: "github.com", Type: models.Github}}
 	runner := events.DefaultPreWorkflowHooksCommandRunner{
@@ -249,10 +253,11 @@ func TestPreWorkflowHooksSkipForeignTargetBeforeClone(t *testing.T) {
 	ctx := &command.Context{Pull: models.PullRequest{BaseRepo: repo}, Log: logging.NewNoopLogger(t)}
 
 	err := runner.RunPreHooks(ctx, &events.CommentCommand{Name: command.Plan, RepoRelDir: "envs/dev/app"})
-	if err != nil {
+	var denied *events.ErrInstanceScopeDenied
+	if !errors.As(err, &denied) {
 		t.Fatalf("RunPreHooks() error = %v", err)
 	}
-	if !ctx.CommandSkipped {
-		t.Fatal("RunPreHooks() did not mark foreign target skipped")
+	if ctx.CommandSkipped {
+		t.Fatal("RunPreHooks() marked explicit foreign target as a silent skip")
 	}
 }

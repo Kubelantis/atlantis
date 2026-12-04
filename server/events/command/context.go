@@ -113,8 +113,12 @@ type Context struct {
 	CommandSkipped bool
 
 	// AutoplanHasNoOwnedWork is set by instance preflight when no owned
-	// project is affected and autoplan should only publish no-project statuses.
+	// project is affected and autoplan should only publish ownership-specific
+	// no-work statuses.
 	AutoplanHasNoOwnedWork bool
+	// AutoplanNoOwnedWorkInstance identifies the instance for an ownership-
+	// specific successful no-work status.
+	AutoplanNoOwnedWorkInstance string
 
 	// PreferLocalRepoCfgForTargetedIgnore makes targeted ignore checks read a
 	// cloned repo config before falling back to VCS content. This is used after

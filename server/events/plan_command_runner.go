@@ -365,9 +365,10 @@ func (p *PlanCommandRunner) updateEmptyAutoplanStatuses(ctx *command.Context) {
 		ctx.Log.Debug("silence enabled and no projects found - not setting any VCS status")
 		return
 	}
-	ctx.Log.Debug("setting VCS status to success with no projects found")
+	ctx.Log.Debug("setting VCS status to success because instance %q has no affected owned projects", ctx.AutoplanNoOwnedWorkInstance)
+	counts := models.ProjectCounts{NoOwnedWorkInstance: ctx.AutoplanNoOwnedWorkInstance}
 	for _, name := range []command.Name{command.Plan, command.PolicyCheck, command.Apply} {
-		if err := p.commitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, name, models.ProjectCounts{}); err != nil {
+		if err := p.commitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, name, counts); err != nil {
 			ctx.Log.Warn("unable to update %s commit status: %s", name, err)
 		}
 	}

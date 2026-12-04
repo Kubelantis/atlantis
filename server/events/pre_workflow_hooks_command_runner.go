@@ -4,6 +4,7 @@
 package events
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -66,9 +67,7 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 	}
 	if cmd != nil && cmd.RepoRelDir != "" {
 		if err := w.InstanceSelector.AuthorizeDir(cmd.RepoRelDir); err != nil {
-			ctx.Log.Debug("ignoring pre-workflow hooks for foreign project directory %q", cmd.RepoRelDir)
-			ctx.CommandSkipped = true
-			return nil
+			return err
 		}
 	}
 	preWorkflowHooks := w.preWorkflowHooks(ctx)
@@ -104,14 +103,19 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 	if w.InstanceSelector.Scope != nil {
 		hasOwnedWork, err := w.hasOwnedWork(ctx, cmd, repoDir)
 		if err != nil {
+			var scopeDenied *ErrInstanceScopeDenied
+			if errors.As(err, &scopeDenied) {
+				return err
+			}
 			ctx.CommandSkipped = true
 			ctx.Log.Warn("unable to establish instance ownership: %s", err)
 			return err
 		}
 		if !hasOwnedWork {
-			ctx.Log.Debug("ignoring pre-workflow hooks because instance %q has no affected projects", w.InstanceSelector.Scope.Name)
+			ctx.Log.Info("instance %q has no owned projects affected by this pull request", w.InstanceSelector.Scope.Name)
 			ctx.CommandSkipped = true
 			ctx.AutoplanHasNoOwnedWork = cmd.Name == command.Autoplan
+			ctx.AutoplanNoOwnedWorkInstance = w.InstanceSelector.Scope.Name
 			return nil
 		}
 	}

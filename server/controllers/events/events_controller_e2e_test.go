@@ -1361,7 +1361,7 @@ func TestGitHubWorkflow_PathOwnedInstancesAreIsolated(t *testing.T) {
 				_, _, pulls, states, contexts, descriptions, _ := vcsClient.VerifyWasCalled(Times(3)).UpdateStatus(
 					Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[models.CommitStatus](), Any[string](), Any[string](), Any[string]()).GetAllCapturedArguments()
 				Equals(t, []string{"atlantis/production/plan", "atlantis/production/policy_check", "atlantis/production/apply"}, contexts)
-				Equals(t, "0/0 projects planned successfully.", descriptions[0])
+				Equals(t, fmt.Sprintf("No projects owned by instance %q are affected.", tc.instanceName), descriptions[0])
 				for i, state := range states {
 					Equals(t, models.SuccessCommitStatus, state)
 					Equals(t, headSHA, pulls[i].HeadCommit)
@@ -1414,11 +1414,17 @@ func TestGitHubWorkflow_PathOwnedBroadAndTargetedCommands(t *testing.T) {
 	ctrl.Post(w, GitHubCommentEvent(t, "atlantis-staging plan"))
 	ResponseContains(t, w, http.StatusOK, "Ignoring non-command comment")
 
-	_, _, _, comments, _ := vcsClient.VerifyWasCalled(Times(3)).CreateComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[string](), Any[string]()).GetAllCapturedArguments()
+	_, _, _, comments, _ := vcsClient.VerifyWasCalled(Times(4)).CreateComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[string](), Any[string]()).GetAllCapturedArguments()
+	denied := false
 	for _, comment := range comments {
+		if strings.Contains(comment, `instance "production" does not own project directory "staging"`) {
+			denied = true
+			continue
+		}
 		Assert(t, strings.Contains(comment, "dir: `production`"), "command output omitted owned production project")
 		Assert(t, !strings.Contains(comment, "dir: `staging`"), "command output included foreign staging project")
 	}
+	Assert(t, denied, "foreign targeted command did not report the ownership error")
 	mockPreWorkflowHookRunner.VerifyWasCalled(Times(3)).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
 }
 
