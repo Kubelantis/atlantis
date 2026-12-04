@@ -46,6 +46,17 @@ repoConfig: |
     prometheus:
       endpoint: /metrics
 
+# -- Operator-owned installation map for path-owned instance mode. Leave
+# empty for legacy behavior. When set, the chart writes instances.yaml and
+# passes --instance-config through ATLANTIS_INSTANCE_CONFIG. Select the
+# instance with the top-level `instance` key in repoConfig.
+instanceConfig: ""
+# instanceConfig: |
+#   instances:
+#     prod:
+#       owned_dirs: ['^envs/prod(?:/|$)']
+#       bot: prod-atlantis
+
 # -- Object storage (S3 or S3-compatible) shared by all replicas. Credentials
 # come from the default AWS chain: use workload identity (e.g. IRSA via
 # serviceAccount.annotations) rather than static keys.

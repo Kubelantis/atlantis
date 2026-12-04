@@ -491,6 +491,46 @@ func TestDeleteLocksByPull_ReleasesOnlyThisPullsLocks(t *testing.T) {
 	workingDir.VerifyWasCalled(Once()).DeletePlan(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[string](), Any[string](), Any[string]())
 }
 
+func TestDeleteLocksByPull_InstanceModeReleasesOnlyOwnedPaths(t *testing.T) {
+	logger := logging.NewNoopLogger(t)
+	RegisterMockTestingT(t)
+	ctrl := gomock.NewController(t)
+	locker := lockmocks.NewMockLocker(ctrl)
+	workingDir := events.NewMockWorkingDir()
+	pull := unlockTestPull()
+	prod := models.ProjectLock{Pull: pull, Workspace: "default", Project: models.Project{Path: "envs/prod/removed", RepoFullName: "owner/repo"}}
+	dev := models.ProjectLock{Pull: pull, Workspace: "default", Project: models.Project{Path: "envs/dev/app", RepoFullName: "owner/repo"}}
+	locker.EXPECT().List().Return(map[string]models.ProjectLock{"prod": prod, "dev": dev}, nil)
+	locker.EXPECT().UnlockExact(prod).Return(&prod, nil)
+	dlc := events.DefaultDeleteLockCommand{
+		Locker: locker, WorkingDir: workingDir,
+		InstanceSelector: events.InstanceProjectSelector{Scope: prodScope(t)},
+	}
+
+	n, err := dlc.DeleteLocksByPull(logger, pull.BaseRepo, pull.Num)
+
+	Ok(t, err)
+	Equals(t, 1, n)
+	workingDir.VerifyWasCalledOnce().DeletePlan(Any[logging.SimpleLogging](), Eq(pull.BaseRepo), Eq(pull), Eq("default"), Eq("envs/prod/removed"), Eq(""))
+}
+
+func TestDeleteLock_InstanceModeRefusesForeignPath(t *testing.T) {
+	logger := logging.NewNoopLogger(t)
+	ctrl := gomock.NewController(t)
+	locker := lockmocks.NewMockLocker(ctrl)
+	lock := &models.ProjectLock{Pull: unlockTestPull(), Workspace: "default", Project: models.Project{Path: "envs/dev/app", RepoFullName: "owner/repo"}}
+	locker.EXPECT().GetLock("id").Return(lock, nil)
+	dlc := events.DefaultDeleteLockCommand{
+		Locker:           locker,
+		InstanceSelector: events.InstanceProjectSelector{Scope: prodScope(t)},
+	}
+
+	_, err := dlc.DeleteLock(logger, "id")
+
+	var denied *events.ErrInstanceScopeDenied
+	Assert(t, errors.As(err, &denied), "expected instance scope denial, got %v", err)
+}
+
 // A plan or apply of the pull could write a new plan, or take a lock again,
 // while the unlock runs; holding the pull's working-dir lock keeps them out.
 func TestDeleteLocksByPull_RefusesWhileACommandRuns(t *testing.T) {

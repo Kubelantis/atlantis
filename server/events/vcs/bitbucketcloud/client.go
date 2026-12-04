@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"unicode/utf8"
 
@@ -411,14 +412,52 @@ func (b *Client) GetTeamNamesForUser(_ logging.SimpleLogging, _ models.Repo, _ m
 }
 
 func (b *Client) SupportsSingleFileDownload(models.Repo) bool {
-	return false
+	return true
 }
 
 // GetFileContent a repository file content from VCS (which support fetch a single file from repository)
 // The first return value indicates whether the repo contains a file or not
 // if BaseRepo had a file, its content will placed on the second return value
-func (b *Client) GetFileContent(_ logging.SimpleLogging, _ models.Repo, _ string, _ string) (bool, []byte, error) {
-	return false, []byte{}, fmt.Errorf("not implemented")
+func (b *Client) GetFileContent(logger logging.SimpleLogging, repo models.Repo, branch string, fileName string) (bool, []byte, error) {
+	branch = strings.TrimSpace(branch)
+	fileName = strings.ReplaceAll(strings.TrimSpace(fileName), `\`, "/")
+	cleanFile := path.Clean(fileName)
+	if branch == "" {
+		return false, nil, fmt.Errorf("branch is required")
+	}
+	if fileName == "" || cleanFile == "." || path.IsAbs(cleanFile) || cleanFile == ".." || strings.HasPrefix(cleanFile, "../") {
+		return false, nil, fmt.Errorf("file name %q must be a clean repository-relative path", fileName)
+	}
+	escapeSegments := func(value string) string {
+		parts := strings.Split(value, "/")
+		for i := range parts {
+			parts[i] = url.PathEscape(parts[i])
+		}
+		return strings.Join(parts, "/")
+	}
+	requestPath := fmt.Sprintf("%s/2.0/repositories/%s/src/%s/%s", b.BaseURL, escapeSegments(repo.FullName), url.PathEscape(branch), escapeSegments(cleanFile))
+	req, err := b.prepRequest(http.MethodGet, requestPath, nil)
+	if err != nil {
+		return false, nil, fmt.Errorf("constructing file request: %w", err)
+	}
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return false, nil, err
+	}
+	defer resp.Body.Close() // nolint: errcheck
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return false, nil, fmt.Errorf("GET repository file returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	content, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return false, nil, fmt.Errorf("reading repository file response: %w", err)
+	}
+	logger.Debug("read %s from Bitbucket Cloud branch %s", cleanFile, branch)
+	return true, content, nil
 }
 
 func (b *Client) GetCloneURL(_ logging.SimpleLogging, _ models.VCSHostType, _ string) (string, error) {

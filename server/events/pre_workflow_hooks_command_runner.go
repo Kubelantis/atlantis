@@ -4,10 +4,13 @@
 package events
 
 import (
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/runatlantis/atlantis/server/core/config"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/runtime"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -34,6 +37,12 @@ type PreWorkflowHooksConfiguredChecker interface {
 
 // DefaultPreWorkflowHooksCommandRunner is the first step when processing a workflow hook commands.
 type DefaultPreWorkflowHooksCommandRunner struct {
+	RequirementsGate      *InstanceRequirementsGate
+	InstanceSelector      InstanceProjectSelector
+	ParserValidator       *config.ParserValidator
+	ProjectFinder         ProjectFinder
+	AutoDetectModuleFiles string
+	AutoDiscoverMode      string
 	VCSClient             vcs.Client                    `validate:"required"`
 	WorkingDirLocker      WorkingDirLocker              `validate:"required"`
 	WorkingDir            WorkingDir                    `validate:"required"`
@@ -45,10 +54,28 @@ type DefaultPreWorkflowHooksCommandRunner struct {
 
 // RunPreHooks runs pre_workflow_hooks when PR is opened or updated.
 func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context, cmd *CommentCommand) error {
+	if cmd != nil && cmd.Name == command.Autoplan {
+		expected := ""
+		if scope := w.InstanceSelector.Scope; scope != nil {
+			expected = scope.ExecutableName
+		}
+		if cmd.AutoplanExecutable != expected {
+			ctx.Log.Debug("ignoring autoplan addressed to executable %q, expected %q", cmd.AutoplanExecutable, expected)
+			ctx.CommandSkipped = true
+			return nil
+		}
+	}
+	if cmd != nil && cmd.RepoRelDir != "" {
+		if err := w.InstanceSelector.AuthorizeDir(cmd.RepoRelDir); err != nil {
+			return err
+		}
+	}
 	preWorkflowHooks := w.preWorkflowHooks(ctx)
 
-	// short circuit any other calls if there are no pre-hooks configured
-	if len(preWorkflowHooks) == 0 {
+	// Test/minimal runners without config parsing preserve the legacy no-hook
+	// fast path. Production runners preflight repo requirements even when no
+	// executable hooks are configured.
+	if len(preWorkflowHooks) == 0 && w.ParserValidator == nil {
 		return nil
 	}
 
@@ -56,6 +83,10 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 
 	unlockFn, err := w.WorkingDirLocker.TryLock(ctx.Pull.BaseRepo, ctx.Pull.Num, DefaultWorkspace, DefaultRepoRelDir, "", cmd.Name, WorkingDirLockMetadataForPull(ctx.Pull))
 	if err != nil {
+		if w.InstanceSelector.Scope != nil {
+			ctx.CommandSkipped = true
+			ctx.Log.Warn("unable to lock instance preflight workspace: %s", err)
+		}
 		return err
 	}
 	ctx.Log.Debug("got workspace lock")
@@ -63,7 +94,38 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 
 	repoDir, err := w.WorkingDir.Clone(ctx.Log, ctx.HeadRepo, ctx.Pull, DefaultWorkspace)
 	if err != nil {
+		if w.InstanceSelector.Scope != nil {
+			ctx.CommandSkipped = true
+			ctx.Log.Warn("unable to prepare instance preflight workspace: %s", err)
+		}
 		return err
+	}
+	if w.InstanceSelector.Scope != nil {
+		hasOwnedWork, err := w.hasOwnedWork(ctx, cmd, repoDir)
+		if err != nil {
+			var scopeDenied *ErrInstanceScopeDenied
+			if errors.As(err, &scopeDenied) {
+				return err
+			}
+			ctx.CommandSkipped = true
+			ctx.Log.Warn("unable to establish instance ownership: %s", err)
+			return err
+		}
+		if !hasOwnedWork {
+			ctx.Log.Info("instance %q has no owned projects affected by this pull request", w.InstanceSelector.Scope.Name)
+			ctx.CommandSkipped = true
+			ctx.AutoplanHasNoOwnedWork = cmd.Name == command.Autoplan
+			ctx.AutoplanNoOwnedWorkInstance = w.InstanceSelector.Scope.Name
+			return nil
+		}
+	}
+	if err := w.RequirementsGate.checkHooks(ctx, cmd, repoDir); err != nil {
+		ctx.CommandSkipped = true
+		ctx.Log.Warn("pre-workflow requirements failed: %s", err)
+		return err
+	}
+	if len(preWorkflowHooks) == 0 {
+		return nil
 	}
 
 	var escapedArgs []string
@@ -95,6 +157,59 @@ func (w *DefaultPreWorkflowHooksCommandRunner) RunPreHooks(ctx *command.Context,
 	ctx.Log.Info("Pre-workflow hooks completed successfully")
 
 	return nil
+}
+
+func (w *DefaultPreWorkflowHooksCommandRunner) hasOwnedWork(ctx *command.Context, cmd *CommentCommand, repoDir string) (bool, error) {
+	if w.ParserValidator == nil || w.ProjectFinder == nil {
+		return false, fmt.Errorf("instance preflight is not configured")
+	}
+	repoCfg := valid.RepoCfg{}
+	repoCfgFile := w.GlobalCfg.RepoConfigFile(ctx.Pull.BaseRepo.ID())
+	hasRepoCfg, err := w.ParserValidator.HasRepoCfg(repoDir, repoCfgFile)
+	if err != nil {
+		return false, err
+	}
+	if hasRepoCfg {
+		repoCfg, err = w.ParserValidator.ParseRepoCfg(repoDir, w.GlobalCfg, ctx.Pull.BaseRepo.ID(), ctx.Pull.BaseBranch)
+		if err != nil {
+			return false, err
+		}
+	}
+	var modifiedFiles []string
+	if !(ctx.API && ctx.Pull.Num <= 0) {
+		modifiedFiles, err = w.VCSClient.GetModifiedFiles(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull)
+		if err != nil {
+			return false, err
+		}
+	}
+	moduleInfo, moduleErr := FindModuleProjects(repoDir, w.AutoDetectModuleFiles)
+	if moduleErr != nil {
+		ctx.Log.Warn("error(s) loading project module dependencies during instance preflight: %s", moduleErr)
+	}
+
+	autodiscover := false
+	if global := w.GlobalCfg.RepoAutoDiscoverCfg(ctx.Pull.BaseRepo.ID()); global != nil {
+		autodiscover = repoCfg.AutoDiscoverEnabled(global.Mode)
+	} else if repoCfg.AutoDiscover != nil {
+		autodiscover = repoCfg.AutoDiscoverEnabled(repoCfg.AutoDiscover.Mode)
+	} else {
+		mode := valid.AutoDiscoverMode(w.AutoDiscoverMode)
+		if mode == "" {
+			mode = valid.AutoDiscoverAutoMode
+		}
+		autodiscover = repoCfg.AutoDiscoverEnabled(mode)
+	}
+
+	for _, modifiedFile := range modifiedFiles {
+		if filepath.Clean(modifiedFile) == filepath.Clean(repoCfgFile) && len(w.InstanceSelector.Select(repoCfg).Projects) > 0 {
+			return true, nil
+		}
+	}
+	owned, err := w.InstanceSelector.HasOwnedWork(ctx.Log, w.ProjectFinder, modifiedFiles, repoCfg, repoDir, moduleInfo, autodiscover, cmd)
+	if err == nil && !owned && cmd.Name == command.Autoplan && moduleErr != nil {
+		return false, moduleErr
+	}
+	return owned, err
 }
 
 func (w *DefaultPreWorkflowHooksCommandRunner) HasPreWorkflowHooks(ctx *command.Context) bool {

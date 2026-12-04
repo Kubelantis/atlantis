@@ -95,6 +95,9 @@ type CommentParser struct {
 	// rejected when supplied as comment extra args (after "--").
 	// Populated by NewCommentParser from UserConfig.ToBlockedExtraArgs().
 	BlockedExtraArgs []string
+	// StrictExecutable disables the shared "run" alias. Instance mode uses it
+	// so one comment can address only the selected instance command or bot.
+	StrictExecutable bool
 }
 
 // NewCommentParser returns a CommentParser.
@@ -200,7 +203,10 @@ func (e *CommentParser) Parse(rawComment string, vcsHost models.VCSHostType) Com
 	case models.AzureDevops:
 		vcsUser = e.AzureDevopsUser
 	}
-	executableNames := []string{"run", e.ExecutableName, "@" + vcsUser}
+	executableNames := []string{e.ExecutableName, "@" + vcsUser}
+	if !e.StrictExecutable {
+		executableNames = append(executableNames, "run")
+	}
 	if !slices.Contains(executableNames, executableName) {
 		return CommentParseResult{Ignore: true}
 	}

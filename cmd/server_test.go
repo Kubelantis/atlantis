@@ -109,6 +109,7 @@ var testFlags = map[string]any{
 	HideUnchangedPlanComments:        false,
 	HidePrevPlanComments:             false,
 	IncludeGitUntrackedFiles:         false,
+	InstanceConfigFlag:               "",
 	JobLogDirFlag:                    "/job-logs",
 	LanguageFlag:                     "es",
 	LanguageConfigFileFlag:           "",

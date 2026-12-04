@@ -108,6 +108,8 @@ func (c AutoplanCommand) IsAutoplan() bool {
 
 // CommentCommand is a command that was triggered by a pull request comment.
 type CommentCommand struct {
+	// AutoplanExecutable addresses an internal autoplan command to an instance.
+	AutoplanExecutable string `json:"-"`
 	// RepoRelDir is the path relative to the repo root to run the command in.
 	// Will never end in "/". If empty then the comment specified no directory.
 	RepoRelDir string

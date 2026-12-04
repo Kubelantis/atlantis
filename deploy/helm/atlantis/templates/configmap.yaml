@@ -17,3 +17,7 @@ data:
         {{- include "atlantis.s3store" .Values.externalStores.logStore | nindent 8 }}
       {{- end }}
     {{- end }}
+  {{- with .Values.instanceConfig }}
+  instances.yaml: |
+    {{- . | nindent 4 }}
+  {{- end }}

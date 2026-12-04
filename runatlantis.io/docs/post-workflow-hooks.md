@@ -18,6 +18,8 @@ This can be modified by specifying the `commands` key in the workflow hook conta
 of Atlantis commands that the hook should be run for. Detail of the Atlantis commands
 can be found in [Using Atlantis](using-atlantis.md).
 
+When apply can automerge a pull request, Atlantis runs post-workflow hooks before merging. A post-workflow hook error prevents automerge. The completed apply is still recorded.
+
 ### Example
 
 ```yaml

@@ -31,6 +31,7 @@ type LocksController struct {
 	WorkingDir         events.WorkingDir            `validate:"required"`
 	WorkingDirLocker   events.WorkingDirLocker      `validate:"required"`
 	DeleteLockCommand  events.DeleteLockCommand     `validate:"required"`
+	InstanceSelector   events.InstanceProjectSelector
 }
 
 // LockApply handles creating a global apply lock.
@@ -76,6 +77,10 @@ func (l *LocksController) GetLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if lock == nil {
+		l.respond(w, logging.Info, http.StatusNotFound, "No lock found at id '%s'", idUnencoded)
+		return
+	}
+	if err := l.InstanceSelector.AuthorizeDir(lock.Project.Path); err != nil {
 		l.respond(w, logging.Info, http.StatusNotFound, "No lock found at id '%s'", idUnencoded)
 		return
 	}
@@ -138,6 +143,11 @@ func (l *LocksController) DeleteLock(w http.ResponseWriter, r *http.Request) {
 		cleanup = nil
 	}
 	if err != nil {
+		var denied *events.ErrInstanceScopeDenied
+		if errors.As(err, &denied) {
+			l.respond(w, logging.Warn, http.StatusForbidden, "deleting lock failed with: '%s'", err)
+			return
+		}
 		l.respond(w, logging.Error, http.StatusInternalServerError, "deleting lock failed with: '%s'", err)
 		return
 	}

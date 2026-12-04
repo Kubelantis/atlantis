@@ -110,6 +110,10 @@ type PlanCommandRunner struct {
 }
 
 func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
+	if ctx.AutoplanHasNoOwnedWork {
+		p.updateEmptyAutoplanStatuses(ctx)
+		return
+	}
 	baseRepo := ctx.Pull.BaseRepo
 	pull := ctx.Pull
 	unlockPullPlan, ok := p.lockPullForPlan(ctx, AutoplanCommand{})
@@ -146,24 +150,7 @@ func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
 			p.handleNoProjectPlanStateError(ctx, AutoplanCommand{}, err)
 			return
 		}
-		if !p.silenceVCSStatusNoPlans && !p.silenceVCSStatusNoProjects {
-			// If there were no projects modified, we set successful commit statuses
-			// with 0/0 projects planned/policy_checked/applied successfully because some users require
-			// the Atlantis status to be passing for all pull requests.
-			ctx.Log.Debug("setting VCS status to success with no projects found")
-			if err := p.commitStatusUpdater.UpdateCombinedCount(ctx.Log, baseRepo, pull, models.SuccessCommitStatus, command.Plan, models.ProjectCounts{}); err != nil {
-				ctx.Log.Warn("unable to update commit status: %s", err)
-			}
-			if err := p.commitStatusUpdater.UpdateCombinedCount(ctx.Log, baseRepo, pull, models.SuccessCommitStatus, command.PolicyCheck, models.ProjectCounts{}); err != nil {
-				ctx.Log.Warn("unable to update commit status: %s", err)
-			}
-			if err := p.commitStatusUpdater.UpdateCombinedCount(ctx.Log, baseRepo, pull, models.SuccessCommitStatus, command.Apply, models.ProjectCounts{}); err != nil {
-				ctx.Log.Warn("unable to update commit status: %s", err)
-			}
-		} else {
-			// When silence is enabled and no projects are found, don't set any status
-			ctx.Log.Debug("silence enabled and no projects found - not setting any VCS status")
-		}
+		p.updateEmptyAutoplanStatuses(ctx)
 		return
 	}
 	p.updatePendingCommitStatus(ctx, command.Plan)
@@ -368,6 +355,21 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 		ctx.Log.Debug("setting VCS status to success with no projects found")
 		if err := p.commitStatusUpdater.UpdateCombinedCount(ctx.Log, baseRepo, pull, models.SuccessCommitStatus, command.PolicyCheck, models.ProjectCounts{}); err != nil {
 			ctx.Log.Warn("unable to update commit status: %s", err)
+		}
+	}
+}
+
+// Publish 0/0 statuses so required checks can pass for pull requests without work.
+func (p *PlanCommandRunner) updateEmptyAutoplanStatuses(ctx *command.Context) {
+	if p.silenceVCSStatusNoPlans || p.silenceVCSStatusNoProjects {
+		ctx.Log.Debug("silence enabled and no projects found - not setting any VCS status")
+		return
+	}
+	ctx.Log.Debug("setting VCS status to success because instance %q has no affected owned projects", ctx.AutoplanNoOwnedWorkInstance)
+	counts := models.ProjectCounts{NoOwnedWorkInstance: ctx.AutoplanNoOwnedWorkInstance}
+	for _, name := range []command.Name{command.Plan, command.PolicyCheck, command.Apply} {
+		if err := p.commitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, name, counts); err != nil {
+			ctx.Log.Warn("unable to update %s commit status: %s", name, err)
 		}
 	}
 }

@@ -5,6 +5,7 @@ package events
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -30,6 +31,7 @@ type PostWorkflowHooksCommandRunner interface {
 
 // DefaultPostWorkflowHooksCommandRunner is the first step when processing a workflow hook commands.
 type DefaultPostWorkflowHooksCommandRunner struct {
+	RequirementsGate       *InstanceRequirementsGate
 	VCSClient              vcs.Client                     `validate:"required"`
 	WorkingDirLocker       WorkingDirLocker               `validate:"required"`
 	WorkingDir             WorkingDir                     `validate:"required"`
@@ -48,8 +50,10 @@ func (w *DefaultPostWorkflowHooksCommandRunner) RunPostHooks(ctx *command.Contex
 		}
 	}
 
-	// short circuit any other calls if there are no post-hooks configured
-	if len(postWorkflowHooks) == 0 {
+	// A hook for another command must not trigger a checkout or gate check.
+	if !slices.ContainsFunc(postWorkflowHooks, func(hook *valid.WorkflowHook) bool {
+		return postHookMatchesCommand(hook, cmd.Name.String())
+	}) {
 		return nil
 	}
 
@@ -64,6 +68,10 @@ func (w *DefaultPostWorkflowHooksCommandRunner) RunPostHooks(ctx *command.Contex
 
 	repoDir, err := w.WorkingDir.Clone(ctx.Log, ctx.HeadRepo, ctx.Pull, DefaultWorkspace)
 	if err != nil {
+		return err
+	}
+	if err := w.RequirementsGate.checkHooks(ctx, cmd, repoDir); err != nil {
+		ctx.Log.Warn("post-workflow requirements failed: %s", err)
 		return err
 	}
 
@@ -97,6 +105,10 @@ func (w *DefaultPostWorkflowHooksCommandRunner) RunPostHooks(ctx *command.Contex
 	return nil
 }
 
+func postHookMatchesCommand(hook *valid.WorkflowHook, commandName string) bool {
+	return hook.Commands == "" || strings.Contains(hook.Commands, commandName)
+}
+
 func (w *DefaultPostWorkflowHooksCommandRunner) runHooks(
 	ctx models.WorkflowHookCommandContext,
 	postWorkflowHooks []*valid.WorkflowHook,
@@ -114,7 +126,7 @@ func (w *DefaultPostWorkflowHooksCommandRunner) runHooks(
 
 		ctx.Log.Debug("Processing post workflow hook '%s', Command '%s', Target commands [%s]",
 			ctx.HookDescription, ctx.CommandName, hook.Commands)
-		if hook.Commands != "" && !strings.Contains(hook.Commands, ctx.CommandName) {
+		if !postHookMatchesCommand(hook, ctx.CommandName) {
 			ctx.Log.Debug("Skipping post workflow hook '%s' as command '%s' is not in Commands [%s]",
 				ctx.HookDescription, ctx.CommandName, hook.Commands)
 			continue

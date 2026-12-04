@@ -5,10 +5,14 @@ package events_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	. "github.com/petergtz/pegomock/v4"
+	coreconfig "github.com/runatlantis/atlantis/server/core/config"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
+	"github.com/runatlantis/atlantis/server/core/instance"
 	runtime_mocks "github.com/runatlantis/atlantis/server/core/runtime/mocks"
 	"github.com/runatlantis/atlantis/server/events"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -25,10 +29,12 @@ var preWhWorkingDir *mocks.MockWorkingDir
 var preWhWorkingDirLocker *mocks.MockWorkingDirLocker
 var whPreWorkflowHookRunner *runtime_mocks.MockPreWorkflowHookRunner
 var preCommitStatusUpdater *mocks.MockCommitStatusUpdater
+var preWhVCSClient *vcsmocks.MockClient
 
 func preWorkflowHooksSetup(t *testing.T) {
 	RegisterMockTestingT(t)
 	vcsClient := vcsmocks.NewMockClient()
+	preWhVCSClient = vcsClient
 	preWhWorkingDir = mocks.NewMockWorkingDir()
 	preWhWorkingDirLocker = mocks.NewMockWorkingDirLocker()
 	whPreWorkflowHookRunner = runtime_mocks.NewMockPreWorkflowHookRunner()
@@ -43,6 +49,107 @@ func preWorkflowHooksSetup(t *testing.T) {
 		CommitStatusUpdater:   preCommitStatusUpdater,
 		Router:                preWorkflowHookURLGenerator,
 	}
+}
+
+func TestRunPreHooks_InstanceModeSkipsForeignOnlyAutoplan(t *testing.T) {
+	preWorkflowHooksSetup(t)
+	repoDir := t.TempDir()
+	Ok(t, os.WriteFile(filepath.Join(repoDir, valid.DefaultAtlantisFile), []byte(`
+version: 3
+projects:
+- name: prod
+  dir: envs/prod/app
+  autoplan:
+    when_modified: ['**/*.tf']
+`), 0o600))
+	installationPath := filepath.Join(t.TempDir(), "installation.yaml")
+	Ok(t, os.WriteFile(installationPath, []byte(`
+instances:
+  prod: {owned_dirs: ['^envs/prod(?:/|$)'], bot: prod-bot}
+`), 0o600))
+	installation, err := instance.Load(installationPath)
+	Ok(t, err)
+	scope, err := installation.Select("prod")
+	Ok(t, err)
+
+	pull := testdata.Pull
+	pull.BaseRepo = testdata.GithubRepo
+	ctx := &command.Context{Pull: pull, HeadRepo: testdata.GithubRepo, User: testdata.User, Log: logging.NewNoopLogger(t)}
+	preWh.InstanceSelector = events.InstanceProjectSelector{Scope: scope}
+	preWh.ParserValidator = &coreconfig.ParserValidator{}
+	preWh.ProjectFinder = &events.DefaultProjectFinder{}
+	preWh.AutoDiscoverMode = string(valid.AutoDiscoverEnabledMode)
+	preWh.GlobalCfg = valid.GlobalCfg{Repos: []valid.Repo{{
+		ID:               testdata.GithubRepo.ID(),
+		PreWorkflowHooks: []*valid.WorkflowHook{{RunCommand: "must-not-run"}},
+	}}}
+	When(preWhWorkingDirLocker.TryLock(testdata.GithubRepo, pull.Num, events.DefaultWorkspace, events.DefaultRepoRelDir, "", command.Autoplan, events.WorkingDirLockMetadataForPull(pull))).ThenReturn(func() {}, nil)
+	When(preWhWorkingDir.Clone(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull), Eq(events.DefaultWorkspace))).ThenReturn(repoDir, nil)
+	When(preWhVCSClient.GetModifiedFiles(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull))).ThenReturn([]string{"envs/dev/app/main.tf"}, nil)
+
+	err = preWh.RunPreHooks(ctx, &events.CommentCommand{Name: command.Autoplan, AutoplanExecutable: "atlantis-prod"})
+	Ok(t, err)
+	Assert(t, ctx.CommandSkipped, "foreign-only autoplan was not skipped")
+	whPreWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
+}
+
+func TestRunPreHooks_InstanceModeIgnoresAutoplanForAnotherExecutable(t *testing.T) {
+	for _, executable := range []string{"atlantis-dev", "atlantis", ""} {
+		t.Run(executable, func(t *testing.T) {
+			preWorkflowHooksSetup(t)
+			preWh.InstanceSelector = events.InstanceProjectSelector{Scope: prodScope(t)}
+			ctx := &command.Context{Log: logging.NewNoopLogger(t)}
+
+			err := preWh.RunPreHooks(ctx, &events.CommentCommand{Name: command.Autoplan, AutoplanExecutable: executable})
+
+			Ok(t, err)
+			Assert(t, ctx.CommandSkipped, "misaddressed autoplan was not ignored")
+			Assert(t, !ctx.AutoplanHasNoOwnedWork, "misaddressed autoplan must not report empty success")
+			preWhWorkingDir.VerifyWasCalled(Never()).Clone(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[string]())
+		})
+	}
+}
+
+func TestRunPreHooks_NativeRequirementsDenyBeforeExecutableHook(t *testing.T) {
+	preWorkflowHooksSetup(t)
+	repoDir := t.TempDir()
+	Ok(t, os.WriteFile(filepath.Join(repoDir, valid.DefaultAtlantisFile), []byte(`
+version: 3
+projects:
+- name: prod
+  dir: envs/prod/app
+  plan_requirements: [approved]
+`), 0o600))
+	installation := instance.Installation{Instances: map[string]instance.Entry{
+		"prod": {OwnedDirs: []string{`^envs/prod(?:/|$)`}, Bot: "prod-bot"},
+	}}
+	scope, err := installation.Select("prod")
+	Ok(t, err)
+	pull := testdata.Pull
+	pull.BaseRepo = testdata.GithubRepo
+	pull.HeadCommit = "head"
+	ctx := &command.Context{Pull: pull, HeadRepo: testdata.GithubRepo, User: testdata.User, Log: logging.NewNoopLogger(t)}
+	preWh.InstanceSelector = events.InstanceProjectSelector{Scope: scope}
+	preWh.ParserValidator = &coreconfig.ParserValidator{}
+	preWh.ProjectFinder = &events.DefaultProjectFinder{}
+	preWh.GlobalCfg = valid.GlobalCfg{Repos: []valid.Repo{{
+		ID: testdata.GithubRepo.ID(), AllowedOverrides: []string{valid.PlanRequirementsKey}, PreWorkflowHooks: []*valid.WorkflowHook{{RunCommand: "must-not-run"}},
+	}}}
+	When(preWhWorkingDirLocker.TryLock(testdata.GithubRepo, pull.Num, events.DefaultWorkspace, events.DefaultRepoRelDir, "", command.Plan, events.WorkingDirLockMetadataForPull(pull))).ThenReturn(func() {}, nil)
+	When(preWhWorkingDir.Clone(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull), Eq(events.DefaultWorkspace))).ThenReturn(repoDir, nil)
+	When(preWhVCSClient.PullIsApproved(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull))).ThenReturn(models.ApprovalStatus{}, nil)
+	preWh.RequirementsGate = &events.InstanceRequirementsGate{
+		Selector: preWh.InstanceSelector, Parser: preWh.ParserValidator, GlobalCfg: preWh.GlobalCfg,
+		WorkingDir: preWh.WorkingDir, VCSClient: preWhVCSClient,
+		LivePull: fakeLivePullHeadFetcher{head: pull.HeadCommit, base: pull.BaseBranch},
+	}
+
+	err = preWh.RunPreHooks(ctx, &events.CommentCommand{Name: command.Plan, RepoRelDir: "envs/prod/app"})
+
+	Assert(t, errors.Is(err, events.ErrInstancePlanRequirements), "expected native requirements error, got %v", err)
+	ErrContains(t, "Pull request must be approved", err)
+	Assert(t, ctx.CommandSkipped, "native requirements denial did not stop command")
+	whPreWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
 }
 
 func newBool(b bool) *bool {

@@ -41,6 +41,7 @@ type DefaultDeleteLockCommand struct {
 	WorkingDirLocker WorkingDirLocker
 	Database         db.Database
 	PlanStore        planstore.PlanStore
+	InstanceSelector InstanceProjectSelector
 }
 
 // errLockChanged is returned when a lock changes while it is being deleted.
@@ -66,6 +67,9 @@ func (l *DefaultDeleteLockCommand) DeleteLock(logger logging.SimpleLogging, id s
 	}
 	if lock == nil {
 		return nil, nil
+	}
+	if err := l.InstanceSelector.AuthorizeDir(lock.Project.Path); err != nil {
+		return nil, err
 	}
 	if l.WorkingDirLocker != nil && lock.Pull.BaseRepo != (models.Repo{}) {
 		unlockPull, err := l.WorkingDirLocker.TryLockPull(lock.Pull.BaseRepo, lock.Pull.Num, command.Unlock, WorkingDirLockMetadata{})
@@ -160,7 +164,7 @@ func (l *DefaultDeleteLockCommand) DeleteLocksByPull(logger logging.SimpleLoggin
 	keys := slices.Sorted(maps.Keys(all))
 	var locks []models.ProjectLock
 	for _, key := range keys {
-		if all[key].Pull.SameAs(pull) {
+		if all[key].Pull.SameAs(pull) && l.InstanceSelector.AuthorizeDir(all[key].Project.Path) == nil {
 			locks = append(locks, all[key])
 		}
 	}

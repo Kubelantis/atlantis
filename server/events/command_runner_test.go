@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	coreconfig "github.com/runatlantis/atlantis/server/core/config"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/db"
 	"github.com/runatlantis/atlantis/server/core/kube/kubedb/kubedbtest"
@@ -2091,6 +2092,48 @@ func TestRunUnlockCommand_VCSComment(t *testing.T) {
 	}
 }
 
+func TestRunUnlockCommand_InstanceSkipsApprovalAndHooks(t *testing.T) {
+	for _, dir := range []string{"envs/prod/app", "envs/dev/app"} {
+		t.Run(dir, func(t *testing.T) {
+			vcsClient := setup(t)
+			repo := testdata.GithubRepo
+			pull := models.PullRequest{BaseRepo: repo, Num: testdata.Pull.Num, HeadCommit: "head", BaseBranch: "main"}
+			githubPull := &github.PullRequest{State: github.Ptr("open")}
+			When(githubGetter.GetPullRequest(Any[logging.SimpleLogging](), Eq(repo), Eq(pull.Num))).ThenReturn(githubPull, nil)
+			When(eventParsing.ParseGithubPull(Any[logging.SimpleLogging](), Eq(githubPull))).ThenReturn(pull, repo, repo, nil)
+			cfg := valid.NewGlobalCfgFromArgs(valid.GlobalCfgArgs{})
+			cfg.Repos = append(cfg.Repos, valid.Repo{
+				ID: repo.ID(), PlanRequirements: []string{"approved"},
+				PreWorkflowHooks: []*valid.WorkflowHook{{RunCommand: "must-not-run"}},
+			})
+			ch.InstanceScope = prodScope(t)
+			selector := events.InstanceProjectSelector{Scope: ch.InstanceScope}
+			parser := &coreconfig.ParserValidator{}
+			work := mocks.NewMockWorkingDir()
+			locker := mocks.NewMockWorkingDirLocker()
+			ch.PreWorkflowHooksCommandRunner = &events.DefaultPreWorkflowHooksCommandRunner{
+				InstanceSelector: selector, ParserValidator: parser, ProjectFinder: &events.DefaultProjectFinder{},
+				GlobalCfg: cfg, VCSClient: vcsClient, WorkingDir: work, WorkingDirLocker: locker,
+				RequirementsGate: &events.InstanceRequirementsGate{
+					Selector: selector, Parser: parser, GlobalCfg: cfg, VCSClient: vcsClient,
+					LivePull: fakeLivePullHeadFetcher{head: pull.HeadCommit, base: pull.BaseBranch},
+				},
+			}
+			When(locker.TryLock(repo, pull.Num, events.DefaultWorkspace, events.DefaultRepoRelDir, "", command.Unlock, events.WorkingDirLockMetadataForPull(pull))).ThenReturn(func() {}, nil)
+			When(work.Clone(Any[logging.SimpleLogging](), Eq(repo), Eq(pull), Eq(events.DefaultWorkspace))).ThenReturn(t.TempDir(), nil)
+			When(vcsClient.GetModifiedFiles(Any[logging.SimpleLogging](), Eq(repo), Eq(pull))).ThenReturn([]string{dir + "/main.tf"}, nil)
+			When(vcsClient.PullIsApproved(Any[logging.SimpleLogging](), Eq(repo), Eq(pull))).ThenReturn(models.ApprovalStatus{}, nil)
+
+			ch.RunCommentCommand(repo, nil, nil, testdata.User, pull.Num, &events.CommentCommand{Name: command.Unlock})
+
+			deleteLockCommand.VerifyWasCalledOnce().DeleteLocksByPull(Any[logging.SimpleLogging](), Eq(repo), Eq(pull.Num))
+			work.VerifyWasCalled(Never()).Clone(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[string]())
+			vcsClient.VerifyWasCalled(Never()).PullIsApproved(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest]())
+			postWorkflowHooksCommandRunner.(*mocks.MockPostWorkflowHooksCommandRunner).VerifyWasCalled(Never()).RunPostHooks(Any[*command.Context](), Any[*events.CommentCommand]())
+		})
+	}
+}
+
 func TestRunUnlockCommandFail_VCSComment(t *testing.T) {
 	t.Log("if unlock PR command is run and delete fails, atlantis should" +
 		" invoke comment on PR with error message")
@@ -2680,6 +2723,78 @@ func TestApplyWithAutoMerge_VSCMerge(t *testing.T) {
 
 	ch.RunCommentCommand(testdata.GithubRepo, &testdata.GithubRepo, nil, testdata.User, testdata.Pull.Num, &events.CommentCommand{Name: command.Apply})
 	vcsClient.VerifyWasCalledOnce().MergePull(Any[logging.SimpleLogging](), Eq(modelPull), Eq(pullOptions))
+}
+
+func TestApplyWithAutoMerge_RunsPostHooksBeforeMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		hookErr       error
+		hookSetsLabel bool
+		want          []string
+	}{
+		{name: "hook succeeds", want: []string{"post-workflow hook", "merge"}},
+		{name: "hook fails", hookErr: errors.New("post hook failed"), want: []string{"post-workflow hook"}},
+		{name: "hook sets automerge disable label", hookSetsLabel: true, want: []string{"post-workflow hook"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			locker := events.NewDefaultWorkingDirLocker()
+			vcsClient, pull := setupApplyWithAutoMerge(t, func(cfg *TestConfig) {
+				cfg.workingDirLocker = locker
+				if tc.hookSetsLabel {
+					cfg.DisableAutomergeLabel = "no-auto-merge"
+				}
+			})
+			var sequence []string
+			if tc.hookSetsLabel {
+				When(vcsClient.GetPullLabels(Any[logging.SimpleLogging](), Eq(pull.BaseRepo), Eq(pull))).Then(func(_ []Param) ReturnValues {
+					if len(sequence) > 0 {
+						return ReturnValues{[]string{"no-auto-merge"}, nil}
+					}
+					return ReturnValues{[]string{}, nil}
+				})
+			}
+			When(postWorkflowHooksCommandRunner.RunPostHooks(Any[*command.Context](), Any[*events.CommentCommand]())).Then(func(_ []Param) ReturnValues {
+				if !locker.HasCommandLock(pull.BaseRepo, pull.Num, command.Apply) {
+					t.Error("the apply pull lock was released before its post-workflow hook")
+				}
+				sequence = append(sequence, "post-workflow hook")
+				return ReturnValues{tc.hookErr}
+			})
+			When(vcsClient.MergePull(Any[logging.SimpleLogging](), Eq(pull), Any[models.PullRequestOptions]())).Then(func(_ []Param) ReturnValues {
+				sequence = append(sequence, "merge")
+				return ReturnValues{nil}
+			})
+
+			ch.RunCommentCommand(pull.BaseRepo, &pull.BaseRepo, nil, testdata.User, testdata.Pull.Num, &events.CommentCommand{Name: command.Apply})
+
+			Equals(t, tc.want, sequence)
+		})
+	}
+}
+
+func TestApplyWithAutoMerge_RechecksHeadAfterPostHooks(t *testing.T) {
+	pull := models.PullRequest{
+		BaseRepo: testdata.GithubRepo, State: models.OpenPullState, Num: testdata.Pull.Num,
+		HeadCommit: strings.Repeat("b", 40), BaseBranch: "main",
+	}
+	afterHook := pull
+	afterHook.HeadCommit = strings.Repeat("c", 40)
+	fetcher := &sequenceLivePullIdentityFetcher{identities: []models.PullRequest{pull, pull, afterHook}}
+	vcsClient := setup(t, func(cfg *TestConfig) {
+		cfg.livePullHeadFetcher = fetcher
+	})
+	githubPull := &github.PullRequest{State: github.Ptr("open")}
+	When(githubGetter.GetPullRequest(Any[logging.SimpleLogging](), Eq(pull.BaseRepo), Eq(pull.Num))).ThenReturn(githubPull, nil)
+	When(eventParsing.ParseGithubPull(Any[logging.SimpleLogging](), Eq(githubPull))).ThenReturn(pull, pull.BaseRepo, pull.BaseRepo, nil)
+	_, err := dbUpdater.Database.UpdatePullWithResults(pull, nil)
+	Ok(t, err)
+	autoMerger.GlobalAutomerge = true
+
+	ch.RunCommentCommand(pull.BaseRepo, &pull.BaseRepo, nil, testdata.User, pull.Num, &events.CommentCommand{Name: command.Apply})
+
+	postWorkflowHooksCommandRunner.(*mocks.MockPostWorkflowHooksCommandRunner).VerifyWasCalledOnce().RunPostHooks(Any[*command.Context](), Any[*events.CommentCommand]())
+	Equals(t, 3, fetcher.calls)
+	vcsClient.VerifyWasCalled(Never()).MergePull(Any[logging.SimpleLogging](), Any[models.PullRequest](), Any[models.PullRequestOptions]())
 }
 
 func TestApplyWithAutoMerge_UsesGlobalMergeMethod(t *testing.T) {

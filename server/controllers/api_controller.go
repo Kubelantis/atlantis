@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/drift"
+	"github.com/runatlantis/atlantis/server/core/instance"
 	"github.com/runatlantis/atlantis/server/core/locking"
 	"github.com/runatlantis/atlantis/server/events"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -85,6 +87,9 @@ type APIController struct {
 	DriftWebhookSender *webhooks.DriftWebhookSender
 	// SilenceVCSStatusNoProjects is whether API should set commit status if no projects are found
 	SilenceVCSStatusNoProjects bool
+	// InstanceScope is the selected operator-owned path boundary. Nil keeps
+	// the legacy single-instance API contract.
+	InstanceScope *instance.Scope
 
 	// apiMiddleware provides common authentication and response utilities.
 	// Initialized lazily via getAPIMiddleware() with sync.Once for thread safety.
@@ -139,6 +144,7 @@ type APIRequest struct {
 	Ref        string `validate:"required"`
 	BaseBranch string `json:"base_branch,omitempty"`
 	Type       string `validate:"required"`
+	Instance   string `json:"instance,omitempty"`
 	PR         int
 	Projects   []string
 	Paths      []APIRequestPath
@@ -329,7 +335,7 @@ func (a *APIController) pullLocks(pull models.PullRequest) (map[string]models.Pr
 	}
 	held := map[string]models.ProjectLock{}
 	for key, lock := range all {
-		if lock.Pull.SameAs(pull) {
+		if lock.Pull.SameAs(pull) && (a.InstanceScope == nil || a.InstanceScope.OwnsDir(lock.Project.Path)) {
 			held[key] = lock
 		}
 	}
@@ -379,7 +385,8 @@ func (a *APIController) checkApplyLock() (int, error) {
 }
 
 func apiErrorStatusCode(err error) int {
-	if errors.Is(err, events.ErrTeamAllowlistDenied) {
+	var scopeDenied *events.ErrInstanceScopeDenied
+	if errors.Is(err, events.ErrTeamAllowlistDenied) || errors.Is(err, events.ErrInstancePlanRequirements) || errors.As(err, &scopeDenied) {
 		return http.StatusForbidden
 	}
 	return http.StatusInternalServerError
@@ -389,6 +396,35 @@ func (a *APIController) apiReportLegacyError(w http.ResponseWriter, code int, er
 	a.getAPIMiddleware().Responder.writeJSON(w, code, map[string]string{
 		"error": err.Error(),
 	})
+}
+
+func (a *APIController) validateInstancePaths(instanceName string, dirs []string) (int, error) {
+	if a.InstanceScope == nil {
+		return 0, nil
+	}
+	if instanceName != "" && instanceName != a.InstanceScope.Name {
+		return http.StatusBadRequest, fmt.Errorf("request instance %q does not match selected instance %q", instanceName, a.InstanceScope.Name)
+	}
+	selector := events.InstanceProjectSelector{Scope: a.InstanceScope}
+	for _, dir := range dirs {
+		if err := selector.AuthorizeDir(strings.TrimRight(dir, "/")); err != nil {
+			return http.StatusForbidden, err
+		}
+	}
+	return 0, nil
+}
+
+func (a *APIController) respondInstanceValidation(w http.ResponseWriter, r *http.Request, instanceName string, dirs []string) bool {
+	code, err := a.validateInstancePaths(instanceName, dirs)
+	if err == nil {
+		return true
+	}
+	if code == http.StatusForbidden {
+		a.getAPIMiddleware().Responder.Forbidden(w, r, err.Error())
+	} else {
+		a.getAPIMiddleware().Responder.ValidationFailed(w, r, err.Error())
+	}
+	return false
 }
 
 func sanitizeAPIError(ctx *command.Context, err error) error {
@@ -554,6 +590,9 @@ func (a *APIController) ListLocks(w http.ResponseWriter, r *http.Request) {
 
 	result := ListLocksResult{}
 	for name, lock := range locks {
+		if a.InstanceScope != nil && !a.InstanceScope.OwnsDir(lock.Project.Path) {
+			continue
+		}
 		result.Locks = append(result.Locks, LockDetail{
 			Name:            name,
 			ProjectName:     lock.Project.ProjectName,
@@ -648,6 +687,13 @@ func (a *APIController) DriftStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var statusDirs []string
+	if pathFilter != "" {
+		statusDirs = []string{pathFilter}
+	}
+	if !a.respondInstanceValidation(w, r, r.URL.Query().Get("instance"), statusDirs) {
+		return
+	}
 
 	opts := drift.GetOptions{
 		ProjectName: r.URL.Query().Get("project"),
@@ -662,6 +708,11 @@ func (a *APIController) DriftStatus(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		responder.InternalError(w, r, err)
 		return
+	}
+	if a.InstanceScope != nil {
+		drifts = slices.DeleteFunc(slices.Clone(drifts), func(project models.ProjectDrift) bool {
+			return !a.InstanceScope.OwnsDir(project.Path)
+		})
 	}
 
 	// Build response using API DTO
@@ -924,6 +975,9 @@ func (a *APIController) apiPlan(request *APIRequest, ctx *command.Context) (*com
 					return nil, err
 				}
 			}
+			if ctx.CommandSkipped {
+				return nil, events.ErrInstancePlanRequirements
+			}
 		}
 
 		res := events.RunOneProjectCmd(a.ProjectPlanCommandRunner.Plan, cmd)
@@ -1009,6 +1063,9 @@ func (a *APIController) apiApply(request *APIRequest, ctx *command.Context) (*co
 				if a.FailOnPreWorkflowHookError {
 					return nil, err
 				}
+			}
+			if ctx.CommandSkipped {
+				return nil, events.ErrInstancePlanRequirements
 			}
 		}
 
@@ -1191,6 +1248,13 @@ func (a *APIController) apiParseAndValidate(r *http.Request) (*APIRequest, *comm
 	if err = validator.New().Struct(request); err != nil {
 		return nil, nil, http.StatusBadRequest, fmt.Errorf("request %q is missing fields", string(bytes))
 	}
+	dirs := make([]string, 0, len(request.Paths))
+	for _, requestPath := range request.Paths {
+		dirs = append(dirs, requestPath.Directory)
+	}
+	if code, err := a.validateInstancePaths(request.Instance, dirs); err != nil {
+		return nil, nil, code, err
+	}
 
 	// A workspace becomes a Terraform command argument, which Atlantis runs
 	// through `sh -c`, and a path component of the files it writes. Validate it
@@ -1332,6 +1396,13 @@ func (a *APIController) Remediate(w http.ResponseWriter, r *http.Request) {
 		responder.ValidationFailed(w, r, "validation failed", fields...)
 		return
 	}
+	remediationDirs := make([]string, 0, len(request.Paths))
+	for _, requestPath := range request.Paths {
+		remediationDirs = append(remediationDirs, requestPath.Directory)
+	}
+	if !a.respondInstanceValidation(w, r, request.Instance, remediationDirs) {
+		return
+	}
 
 	// Apply default values
 	request.ApplyDefaults()
@@ -1389,6 +1460,12 @@ func (a *APIController) Remediate(w http.ResponseWriter, r *http.Request) {
 
 	switch result.Status {
 	case models.RemediationStatusFailed:
+		for _, project := range result.Projects {
+			if strings.Contains(project.Error, "does not own project directory") {
+				responder.Forbidden(w, r, project.Error)
+				return
+			}
+		}
 		if len(result.Projects) == 0 && result.Error != "" {
 			responder.InternalError(w, r, errors.New(result.Error))
 			return
@@ -1461,12 +1538,15 @@ func (e *apiRemediationExecutor) ExecutePlan(repository, ref, vcsType, projectNa
 	defer e.controller.cleanupNonPRWorkingDir(ctx)
 
 	// Run pre-workflow hooks before project discovery
-	preHookCmd := &events.CommentCommand{Name: command.Plan}
+	preHookCmd := &events.CommentCommand{Name: command.Plan, ProjectName: projectName, RepoRelDir: path, Workspace: workspace}
 	if err := e.controller.PreWorkflowHooksCommandRunner.RunPreHooks(ctx, preHookCmd); err != nil {
 		if e.controller.FailOnPreWorkflowHookError {
 			return "", nil, fmt.Errorf("pre-workflow hook failed: %w", err)
 		}
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
+	}
+	if ctx.CommandSkipped {
+		return "", nil, events.ErrInstancePlanRequirements
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
@@ -1553,6 +1633,9 @@ func (e *apiRemediationExecutor) ExecuteApplyProjects(repository, ref, vcsType s
 			return nil, fmt.Errorf("pre-workflow hook failed: %w", err)
 		}
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
+	}
+	if ctx.CommandSkipped {
+		return nil, events.ErrInstancePlanRequirements
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
@@ -1652,6 +1735,9 @@ func (e *apiRemediationExecutor) ExecuteApply(repository, ref, vcsType, projectN
 			return "", fmt.Errorf("pre-workflow hook failed: %w", err)
 		}
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
+	}
+	if ctx.CommandSkipped {
+		return "", events.ErrInstancePlanRequirements
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
@@ -2240,6 +2326,9 @@ func (a *APIController) reconcileDriftStorage(repository, ref, baseBranch string
 	}
 
 	for _, project := range existing {
+		if a.InstanceScope != nil && !a.InstanceScope.OwnsDir(project.Path) {
+			continue
+		}
 		if _, ok := detected[newDriftProjectIdentity(project)]; ok {
 			continue
 		}
@@ -2306,6 +2395,13 @@ func (a *APIController) DetectDrift(w http.ResponseWriter, r *http.Request) {
 		responder.ValidationFailed(w, r, "validation failed", fields...)
 		return
 	}
+	detectionDirs := make([]string, 0, len(request.Paths))
+	for _, requestPath := range request.Paths {
+		detectionDirs = append(detectionDirs, requestPath.Directory)
+	}
+	if !a.respondInstanceValidation(w, r, request.Instance, detectionDirs) {
+		return
+	}
 
 	// Check if the repo is allowlisted
 	VCSHostType, err := models.NewVCSHostType(request.Type)
@@ -2345,6 +2441,7 @@ func (a *APIController) DetectDrift(w http.ResponseWriter, r *http.Request) {
 		Ref:              normalizedRef,
 		BaseBranch:       normalizedBaseBranch,
 		Type:             request.Type,
+		Instance:         request.Instance,
 		DiscoverProjects: true, // Enable auto-discovery when no projects/paths specified
 	}
 
@@ -2399,6 +2496,10 @@ func (a *APIController) DetectDrift(w http.ResponseWriter, r *http.Request) {
 		}
 		a.Logger.Warn("pre-workflow hook error (continuing): %v", err)
 	}
+	if ctx.CommandSkipped {
+		responder.Forbidden(w, r, events.ErrInstancePlanRequirements.Error())
+		return
+	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
 	endLocks, err := a.guardPullLocks(ctx, command.Plan)
@@ -2410,7 +2511,8 @@ func (a *APIController) DetectDrift(w http.ResponseWriter, r *http.Request) {
 
 	result, err := a.apiPlan(apiRequest, ctx)
 	if err != nil {
-		if errors.Is(err, events.ErrTeamAllowlistDenied) {
+		var scopeDenied *events.ErrInstanceScopeDenied
+		if errors.Is(err, events.ErrTeamAllowlistDenied) || errors.Is(err, events.ErrInstancePlanRequirements) || errors.As(err, &scopeDenied) {
 			responder.Forbidden(w, r, err.Error())
 			return
 		}

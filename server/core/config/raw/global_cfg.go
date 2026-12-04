@@ -16,6 +16,7 @@ import (
 
 // GlobalCfg is the raw schema for server-side repo config.
 type GlobalCfg struct {
+	Instance       string         `yaml:"instance,omitempty" json:"instance,omitempty"`
 	Repos          []Repo         `yaml:"repos" json:"repos"`
 	Workflows      Removed        `yaml:"workflows,omitempty" json:"workflows,omitempty"`
 	PolicySets     PolicySets     `yaml:"policies" json:"policies"`
@@ -199,6 +200,7 @@ func (g GlobalCfg) ToValid(defaultCfg valid.GlobalCfg) valid.GlobalCfg {
 	repos = append(defaultCfg.Repos, repos...)
 
 	return valid.GlobalCfg{
+		Instance:       g.Instance,
 		Repos:          repos,
 		PolicySets:     g.PolicySets.ToValid(),
 		Metrics:        g.Metrics.ToValid(),
