@@ -81,7 +81,7 @@ ENV DEBIAN_DUMB_INIT_VERSION="1.2.5-3"
 # renovate: datasource=deb depName=gnupg
 ENV DEBIAN_GNUPG_VERSION="2.4.7-21+deb13u1"
 # renovate: datasource=deb depName=openssl
-ENV DEBIAN_OPENSSL_VERSION="3.5.7-1~deb13u3"
+ENV DEBIAN_OPENSSL_VERSION="3.5.10-1~deb13u1"
 # Node.js (for CDK Terrain) needs libatomic on linux/arm/v7.
 # renovate: datasource=deb depName=libatomic1
 ENV DEBIAN_LIBATOMIC1_VERSION="14.2.0-19"
