@@ -233,18 +233,10 @@ func (b *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 		// Bitbucket allows the author to approve their own pull request. This
 		// defeats the purpose of approvals so we don't count that approval.
 		if *participant.Approved && *participant.User.UUID != authorUUID {
-			username := *participant.User.UUID
-			if participant.User.DisplayName != nil {
-				username = *participant.User.DisplayName
-			}
-			approvalStatus.Approvals = append(approvalStatus.Approvals, models.PullApproval{
-				AccountID: *participant.User.UUID, Username: username,
-			})
+			return models.ApprovalStatus{
+				IsApproved: true,
+			}, nil
 		}
-	}
-	if len(approvalStatus.Approvals) > 0 {
-		approvalStatus.IsApproved = true
-		approvalStatus.ApprovedBy = approvalStatus.Approvals[0].Username
 	}
 	return approvalStatus, nil
 }

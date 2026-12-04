@@ -13,14 +13,12 @@ instances:
   dev:
     owned_dirs: ['^envs/dev(?:/|$)']
     bot: dev-atlantis
-    approvers: ['1001', '1002']
   prod:
     owned_dirs: ['^envs/prod(?:/|$)', '^shared/prod(?:/|$)']
     bot: prod-atlantis
-    approvers: ['2001']
 ```
 
-`owned_dirs` entries are anchored regular expressions over normalized repository-relative project directories. The validator rejects invalid names, duplicate identities, and ownership expressions whose literal prefixes overlap or cannot be proven disjoint. `approvers` contains immutable VCS account IDs, not usernames.
+`owned_dirs` entries are anchored regular expressions over normalized repository-relative project directories. The validator rejects invalid names, duplicate identities, and ownership expressions whose literal prefixes overlap or cannot be proven disjoint.
 
 Validate the file before rollout:
 
@@ -53,20 +51,19 @@ Configure branch protection for the per-instance status names that the repositor
 
 When autoplan finds no affected projects for an instance, that instance posts successful `0/0` statuses on the PR head without running hooks or project commands. Keep autoplan enabled and leave `--silence-vcs-status-no-plans` and `--silence-vcs-status-no-projects` off for instances whose statuses are required.
 
-## Approval gates
+## Native VCS requirements
 
-When an instance declares `approvers`, the existing `approved` command requirement accepts only a current-head approval from one of those immutable account IDs and never counts the pull-request author.
-
-The strict `approved` and `code_owners` gates require the provider response to identify the commit reviewed. GitHub and Gitea supply it in review records, and Bitbucket Server/Data Center uses `lastReviewedCommit` when available. The GitLab, Bitbucket Cloud, and Azure DevOps approval responses currently used by Atlantis do not supply that evidence, so their approvals cannot satisfy these gates. The legacy `approved` requirement without an instance approver list still uses the provider's normal approval status.
-
-`code_owners` can be used in plan, apply, or import requirements:
+Instance mode uses Atlantis's existing `approved`, `mergeable`, and `undiverged` requirements. Instance mode checks the configured plan requirements before hooks and executable tool discovery. It blocks execution if required PR state is unavailable or the PR has changed during preflight.
 
 ```yaml
-plan_requirements: [approved, code_owners]
-apply_requirements: [approved, code_owners, undiverged]
+plan_requirements: [approved, mergeable]
+apply_requirements: [approved, mergeable, undiverged]
+import_requirements: [approved, mergeable, undiverged]
 ```
 
-Atlantis reads CODEOWNERS from the base branch, checks every matched modified file, supports user and team/group owners where the VCS membership API is available, and fails closed on missing files or provider errors. The gate runs before executable pre-workflow hooks.
+Configure Code Owner approval and approval dismissal after new commits in the VCS. For GitHub, use branch protection or a ruleset. For GitLab Premium or Ultimate, protect the target branch and require Code Owner approval. Bitbucket Cloud CODEOWNERS assigns reviewers, and its existing Atlantis mergeability check only detects conflicts. A native Bitbucket merge check is needed to enforce owner approval at merge time.
+
+Check whether a required Atlantis status blocks the provider's mergeability result before enabling `mergeable` for plan. A check that depends on the plan itself can prevent the first plan from running.
 
 ## Helm chart
 
@@ -90,6 +87,8 @@ Leaving `instanceConfig` empty preserves legacy chart rendering.
 ## API requests
 
 Plan, apply, drift detection, and remediation requests may include `"instance": "prod"`. A supplied name that differs from the selected instance returns HTTP 400; a foreign path returns HTTP 403. Omitting the field remains compatible, but path ownership is still enforced.
+
+An instance with `approved` or `mergeable` plan requirements needs a real PR for the native state check. A non-PR API request cannot satisfy those requirements.
 
 ## Rollout and rollback
 

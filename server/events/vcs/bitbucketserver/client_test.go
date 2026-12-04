@@ -268,38 +268,6 @@ func TestClient_MarkdownPullLink(t *testing.T) {
 	Equals(t, exp, s)
 }
 
-func TestClient_PullIsApprovedUsesReviewedCommit(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/rest/api/1.0/projects/ow/repos/repo/pull-requests/1" {
-			t.Errorf("unexpected path %q", r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{
-			"id": 1, "version": 1, "state": "OPEN",
-			"fromRef": {"displayId":"feature","latestCommit":"current-head","repository":{"slug":"repo","project":{"key":"ow","name":"owner"}}},
-			"toRef": {"displayId":"main","latestCommit":"base-head","repository":{"slug":"repo","project":{"key":"ow","name":"owner"}}},
-			"reviewers": [
-				{"approved":true,"lastReviewedCommit":"old-head","user":{"id":42,"name":"previous-reviewer"}},
-				{"approved":true,"lastReviewedCommit":"current-head","user":{"id":43,"name":"current-reviewer"}},
-				{"approved":true,"user":{"id":44,"name":"unknown-reviewer"}}
-			]
-		}`))
-	}))
-	defer server.Close()
-	client, err := bitbucketserver.NewClient(http.DefaultClient, "user", "pass", server.URL, "runatlantis.io")
-	Ok(t, err)
-	repo := models.Repo{Name: "repo", SanitizedCloneURL: server.URL + "/scm/ow/repo.git"}
-	status, err := client.PullIsApproved(logging.NewNoopLogger(t), repo, models.PullRequest{Num: 1, HeadCommit: "current-head"})
-	Ok(t, err)
-	Equals(t, true, status.IsApproved)
-	Equals(t, []models.PullApproval{
-		{AccountID: "42", Username: "previous-reviewer", HeadCommit: "old-head"},
-		{AccountID: "43", Username: "current-reviewer", HeadCommit: "current-head"},
-		{AccountID: "44", Username: "unknown-reviewer"},
-	}, status.Approvals)
-}
-
 func TestBitbucketServer_GetPullRequestIdentityMapsDestinationBranch(t *testing.T) {
 	assertBitbucketServerPullRequestIdentityIncludesBaseBranch(t)
 }

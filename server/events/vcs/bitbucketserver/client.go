@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/runatlantis/atlantis/server/events/vcs/common"
@@ -189,17 +188,11 @@ func (b *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 		return approvalStatus, fmt.Errorf("response %q was missing fields: %w", string(resp), err)
 	}
 	for _, reviewer := range pullResp.Reviewers {
-		if reviewer.Approved != nil && *reviewer.Approved {
-			approvalStatus.IsApproved = true
-			if reviewer.User != nil && reviewer.User.ID != 0 && !strings.EqualFold(reviewer.User.Name, pull.Author) {
-				approvalStatus.Approvals = append(approvalStatus.Approvals, models.PullApproval{
-					AccountID: strconv.Itoa(reviewer.User.ID), Username: reviewer.User.Name, HeadCommit: reviewer.LastReviewedCommit,
-				})
-			}
+		if *reviewer.Approved {
+			return models.ApprovalStatus{
+				IsApproved: true,
+			}, nil
 		}
-	}
-	if len(approvalStatus.Approvals) > 0 {
-		approvalStatus.ApprovedBy = approvalStatus.Approvals[0].Username
 	}
 	return approvalStatus, nil
 }

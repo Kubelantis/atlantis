@@ -14,7 +14,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 
@@ -33,7 +32,6 @@ type Installation struct {
 type Entry struct {
 	OwnedDirs      []string `yaml:"owned_dirs" json:"owned_dirs"`
 	Bot            string   `yaml:"bot" json:"bot"`
-	Approvers      []string `yaml:"approvers,omitempty" json:"approvers,omitempty"`
 	ExecutableName string   `yaml:"executable_name,omitempty" json:"executable_name,omitempty"`
 	StatusName     string   `yaml:"status_name,omitempty" json:"status_name,omitempty"`
 }
@@ -43,7 +41,6 @@ type Entry struct {
 type Scope struct {
 	Name           string
 	Bot            string
-	Approvers      []string
 	ExecutableName string
 	StatusName     string
 	ownedDirs      []*regexp.Regexp
@@ -150,17 +147,6 @@ func (i Installation) Validate() error {
 		}
 		usedStatuses[strings.ToLower(status)] = name
 
-		seenApprovers := make(map[string]bool)
-		for _, approver := range entry.Approvers {
-			if strings.TrimSpace(approver) == "" {
-				return fmt.Errorf("instance %q approvers must not contain an empty account ID", name)
-			}
-			if seenApprovers[approver] {
-				return fmt.Errorf("instance %q approvers contains duplicate account ID %q", name, approver)
-			}
-			seenApprovers[approver] = true
-		}
-
 		for index, expression := range entry.OwnedDirs {
 			if !strings.HasPrefix(expression, "^") {
 				return fmt.Errorf("instance %q owned_dirs[%d] %q must be anchored with ^", name, index, expression)
@@ -214,7 +200,6 @@ func (i Installation) Select(name string) (*Scope, error) {
 	return &Scope{
 		Name:           name,
 		Bot:            entry.Bot,
-		Approvers:      slices.Clone(entry.Approvers),
 		ExecutableName: effectiveExecutable(name, entry),
 		StatusName:     effectiveStatus(name, entry),
 		ownedDirs:      patterns,

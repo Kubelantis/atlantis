@@ -24,7 +24,7 @@
 - Bot mentions and custom executables must not re-enable `run` or another instance's command.
 - Missing/invalid repo config and foreign-only changes must run no hooks or executable code.
 - Targeted directory/project, API, and drift paths must use the same ownership evaluator as autoplan.
-- Approval data must be tied to stable account IDs, current PR head, base-branch CODEOWNERS, and exclude the author.
+- Native requirements must fail closed when the VCS returns an error or when the PR changes during preflight.
 
 ---
 
@@ -91,22 +91,20 @@
 - [ ] Preserve local cleanup for projects removed from the current repository config.
 - [ ] Run controller, drift, and affected event tests.
 
-### Task 4: Reviewer Gate
+### Task 4: Native Plan Requirements Before Execution
 
 **Files:**
-- Create: `server/events/codeowners_requirement.go`
-- Create: `server/events/codeowners_requirement_test.go`
-- Modify: requirement constants/validation, VCS client abstractions/providers/mocks, pull status models, and requirement handler tests.
+- Create: `server/events/instance_requirements.go`
+- Modify: hook and tool discovery runners and their tests.
 
 **Interfaces:**
-- Consumes: Task 1 `Scope.Approvers`.
-- Produces: stable-ID approval filtering and `code_owners` requirement evaluation against base-branch CODEOWNERS.
+- Consumes: installation scope and the existing VCS approval and mergeability results.
+- Produces: a fail-closed check of native plan requirements before executing hooks or discovery.
 
-- [ ] Write failing tests for author exclusion, stable IDs, stale approvals, unmatched files, teams/groups, missing CODEOWNERS, and provider errors.
-- [ ] Add the requirement schema and provider-neutral owner/approval model.
-- [ ] Fetch CODEOWNERS from the base branch and enforce the gate before hooks/tool discovery/plan.
-- [ ] Implement provider adapters where membership APIs exist; fail closed where they do not.
-- [ ] Run requirement and VCS provider tests.
+- [ ] Test denied approval, blocked mergeability, changed PR heads, and provider lookup errors.
+- [ ] Check existing plan requirements before pre- and post-workflow hooks and executable discovery.
+- [ ] Keep CODEOWNERS matching and approval dismissal in VCS policy.
+- [ ] Run requirement, VCS, and controller tests.
 
 ### Task 5: CLI, Bitbucket Single-File Read, Helm, and Documentation
 
@@ -134,7 +132,7 @@
 - Consumes: Tasks 1-5.
 
 - [ ] Add two-instance webhook tests for dev-only, prod-only, shared-module, broad command, targeted command, approval denial, and foreign API requests.
-- [ ] Prove an event with no local ownership performs no hook, process, comment, or status write.
+- [ ] Prove an event with no local ownership runs no hooks or project commands and produces only the configured empty statuses.
 - [ ] Prove intra-instance HA and parallelism remain unchanged.
 - [ ] Run `make test`, focused race tests, `make check-fmt`, and `make build-service`; report any broader environmental failures separately.
 

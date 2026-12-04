@@ -110,7 +110,7 @@ func TestRunPreHooks_InstanceModeIgnoresAutoplanForAnotherExecutable(t *testing.
 	}
 }
 
-func TestRunPreHooks_ReviewerGateDeniesBeforeExecutableHook(t *testing.T) {
+func TestRunPreHooks_NativeRequirementsDenyBeforeExecutableHook(t *testing.T) {
 	preWorkflowHooksSetup(t)
 	repoDir := t.TempDir()
 	Ok(t, os.WriteFile(filepath.Join(repoDir, valid.DefaultAtlantisFile), []byte(`
@@ -121,7 +121,7 @@ projects:
   plan_requirements: [approved]
 `), 0o600))
 	installation := instance.Installation{Instances: map[string]instance.Entry{
-		"prod": {OwnedDirs: []string{`^envs/prod(?:/|$)`}, Bot: "prod-bot", Approvers: []string{"allowed-id"}},
+		"prod": {OwnedDirs: []string{`^envs/prod(?:/|$)`}, Bot: "prod-bot"},
 	}}
 	scope, err := installation.Select("prod")
 	Ok(t, err)
@@ -137,15 +137,18 @@ projects:
 	}}}
 	When(preWhWorkingDirLocker.TryLock(testdata.GithubRepo, pull.Num, events.DefaultWorkspace, events.DefaultRepoRelDir, "", command.Plan, events.WorkingDirLockMetadataForPull(pull))).ThenReturn(func() {}, nil)
 	When(preWhWorkingDir.Clone(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull), Eq(events.DefaultWorkspace))).ThenReturn(repoDir, nil)
-	When(preWhVCSClient.PullIsApproved(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull))).ThenReturn(models.ApprovalStatus{
-		IsApproved: true,
-		Approvals:  []models.PullApproval{{AccountID: "other-id", Username: "reviewer", HeadCommit: "head"}},
-	}, nil)
+	When(preWhVCSClient.PullIsApproved(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(pull))).ThenReturn(models.ApprovalStatus{}, nil)
+	preWh.RequirementsGate = &events.InstanceRequirementsGate{
+		Selector: preWh.InstanceSelector, Parser: preWh.ParserValidator, GlobalCfg: preWh.GlobalCfg,
+		WorkingDir: preWh.WorkingDir, VCSClient: preWhVCSClient,
+		LivePull: fakeLivePullHeadFetcher{head: pull.HeadCommit, base: pull.BaseBranch},
+	}
 
 	err = preWh.RunPreHooks(ctx, &events.CommentCommand{Name: command.Plan, RepoRelDir: "envs/prod/app"})
 
-	Assert(t, errors.Is(err, events.ErrReviewerGate), "expected reviewer gate error, got %v", err)
-	Assert(t, ctx.CommandSkipped, "reviewer denial did not stop command")
+	Assert(t, errors.Is(err, events.ErrInstancePlanRequirements), "expected native requirements error, got %v", err)
+	ErrContains(t, "Pull request must be approved", err)
+	Assert(t, ctx.CommandSkipped, "native requirements denial did not stop command")
 	whPreWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
 }
 

@@ -56,7 +56,6 @@ instanceConfig: ""
 #     prod:
 #       owned_dirs: ['^envs/prod(?:/|$)']
 #       bot: prod-atlantis
-#       approvers: ['123456']
 
 # -- Object storage (S3 or S3-compatible) shared by all replicas. Credentials
 # come from the default AWS chain: use workload identity (e.g. IRSA via

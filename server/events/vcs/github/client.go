@@ -391,28 +391,18 @@ func (g *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 			return approvalStatus, fmt.Errorf("getting reviews: %w", err)
 		}
 		for _, review := range pageReviews {
-			if review != nil && review.GetState() == "APPROVED" && !strings.EqualFold(review.GetUser().GetLogin(), pull.Author) {
-				approval := models.PullApproval{
-					AccountID:  strconv.FormatInt(review.GetUser().GetID(), 10),
-					Username:   review.GetUser().GetLogin(),
-					HeadCommit: review.GetCommitID(),
-				}
-				if review.SubmittedAt != nil {
-					approval.Date = review.SubmittedAt.Time
-				}
-				approvalStatus.Approvals = append(approvalStatus.Approvals, approval)
+			if review != nil && review.GetState() == "APPROVED" {
+				return models.ApprovalStatus{
+					IsApproved: true,
+					ApprovedBy: *review.User.Login,
+					Date:       review.SubmittedAt.Time,
+				}, nil
 			}
 		}
 		if resp.NextPage == 0 {
 			break
 		}
 		nextPage = resp.NextPage
-	}
-	if len(approvalStatus.Approvals) > 0 {
-		first := approvalStatus.Approvals[0]
-		approvalStatus.IsApproved = true
-		approvalStatus.ApprovedBy = first.Username
-		approvalStatus.Date = first.Date
 	}
 	return approvalStatus, nil
 }

@@ -276,6 +276,7 @@ type DefaultProjectCommandBuilder struct {
 	// InstanceSelector is the operator-owned project boundary. A zero value
 	// preserves legacy single-instance behavior.
 	InstanceSelector InstanceProjectSelector
+	RequirementsGate *InstanceRequirementsGate
 	// Parses and validates server-side repo config files and repo-level atlantis.yaml files.
 	ParserValidator *config.ParserValidator
 	// Determines which projects were modified in a given pull request.
@@ -337,6 +338,10 @@ type DefaultProjectCommandBuilder struct {
 // constructor has built the legacy-compatible command builder.
 func (p *DefaultProjectCommandBuilder) SetInstanceScope(scope *instance.Scope) {
 	p.InstanceSelector = InstanceProjectSelector{Scope: scope}
+}
+
+func (p *DefaultProjectCommandBuilder) SetInstanceRequirementsGate(gate *InstanceRequirementsGate) {
+	p.RequirementsGate = gate
 }
 
 func (p *DefaultProjectCommandBuilder) authorizeCommentTarget(cmd *CommentCommand) error {
@@ -586,7 +591,11 @@ func (p *DefaultProjectCommandBuilder) withToolProjects(ctx *command.Context, re
 	if !ok || !p.autoDiscoverModeEnabled(ctx, repoCfg) {
 		return repoCfg, nil
 	}
-	if err := p.toolDiscoveryAllowed(ctx, tool); err != nil {
+	if p.RequirementsGate != nil && p.InstanceSelector.Scope != nil {
+		if err := p.RequirementsGate.check(ctx, nil, repoDir, repoCfg); err != nil {
+			return repoCfg, err
+		}
+	} else if err := p.toolDiscoveryAllowed(ctx, tool); err != nil {
 		return repoCfg, err
 	}
 	discovered, err := discoverer.Discover(ctx.Log, repoDir)

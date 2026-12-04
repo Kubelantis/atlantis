@@ -684,7 +684,18 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		Drainer:         drainer,
 		AtlantisVersion: config.AtlantisVersion,
 	}
+	pullReqStatusFetcher := vcs.NewPullReqStatusFetcher(vcsClient, userConfig.VCSStatusName, strings.Split(userConfig.IgnoreVCSStatusNames, ","))
+	instanceRequirementsGate := &events.InstanceRequirementsGate{
+		Selector:             events.InstanceProjectSelector{Scope: instanceScope},
+		Parser:               parserValidator,
+		GlobalCfg:            globalCfg,
+		WorkingDir:           workingDir,
+		VCSClient:            vcsClient,
+		IgnoreVCSStatusNames: strings.Split(userConfig.IgnoreVCSStatusNames, ","),
+		LivePull:             livePullHeadFetcher,
+	}
 	preWorkflowHooksCommandRunner := &events.DefaultPreWorkflowHooksCommandRunner{
+		RequirementsGate:      instanceRequirementsGate,
 		InstanceSelector:      events.InstanceProjectSelector{Scope: instanceScope},
 		ParserValidator:       parserValidator,
 		ProjectFinder:         &events.DefaultProjectFinder{},
@@ -701,6 +712,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		Router:              router,
 	}
 	postWorkflowHooksCommandRunner := &events.DefaultPostWorkflowHooksCommandRunner{
+		RequirementsGate: instanceRequirementsGate,
 		VCSClient:        vcsClient,
 		GlobalCfg:        globalCfg,
 		WorkingDirLocker: workingDirLocker,
@@ -739,7 +751,6 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	pullClosedExecutor := events.NewInstrumentedPullClosedExecutor(statsScope, logger, basePullClosedExecutor)
 
 	projectFinder := &events.DefaultProjectFinder{}
-	pullReqStatusFetcher := vcs.NewPullReqStatusFetcher(vcsClient, userConfig.VCSStatusName, strings.Split(userConfig.IgnoreVCSStatusNames, ","))
 	projectCommandBuilder := events.NewInstrumentedProjectCommandBuilder(
 		logger,
 		policyChecksEnabled,
@@ -770,6 +781,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		pullReqStatusFetcher,
 	)
 	projectCommandBuilder.SetInstanceScope(instanceScope)
+	projectCommandBuilder.SetInstanceRequirementsGate(instanceRequirementsGate)
 
 	showStepRunner, err := runtime.NewShowStepRunner(terraformClient, defaultTfDistribution, defaultTfVersion)
 
@@ -808,8 +820,6 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		WorkingDir:            workingDir,
 		VCSStatusName:         userConfig.VCSStatusName,
 		PlanRiskMaxUnapproved: planRiskMaxUnapproved,
-		VCSClient:             vcsClient,
-		InstanceScope:         instanceScope,
 		ProjectImpactResolver: events.NewUndivergedProjectImpactResolver(
 			parserValidator,
 			projectFinder,

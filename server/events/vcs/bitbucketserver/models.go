@@ -35,12 +35,7 @@ type PullRequest struct {
 	ToRef       *Ref    `json:"toRef,omitempty" validate:"required"`
 	State       *string `json:"state,omitempty" validate:"required"`
 	Reviewers   []struct {
-		Approved           *bool  `json:"approved,omitempty" validate:"required"`
-		LastReviewedCommit string `json:"lastReviewedCommit,omitempty"`
-		User               *struct {
-			ID   int    `json:"id,omitempty"`
-			Name string `json:"name,omitempty"`
-		} `json:"user,omitempty"`
+		Approved *bool `json:"approved,omitempty" validate:"required"`
 	} `json:"reviewers,omitempty" validate:"required"`
 }
 

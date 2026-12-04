@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	. "github.com/petergtz/pegomock/v4"
+	coreconfig "github.com/runatlantis/atlantis/server/core/config"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	runtime_mocks "github.com/runatlantis/atlantis/server/core/runtime/mocks"
 	"github.com/runatlantis/atlantis/server/events"
@@ -69,6 +70,32 @@ func postWorkflowHooksSetup(t *testing.T) {
 		CommitStatusUpdater:    postCommitStatusUpdater,
 		Router:                 postWorkflowHookURLGenerator,
 	}
+}
+
+func TestRunPostHooks_InstanceChecksNativeRequirementsAgain(t *testing.T) {
+	postWorkflowHooksSetup(t)
+	repoDir := t.TempDir()
+	pull := testdata.Pull
+	pull.BaseRepo, pull.HeadCommit = testdata.GithubRepo, "head"
+	ctx := &command.Context{Pull: pull, HeadRepo: pull.BaseRepo, Log: logging.NewNoopLogger(t), PullRequestStatusFetched: true}
+	ctx.PullRequestStatus.ApprovalStatus.IsApproved = true
+	postWh.GlobalCfg = valid.GlobalCfg{Repos: []valid.Repo{{
+		ID: pull.BaseRepo.ID(), PlanRequirements: []string{"approved"},
+		PostWorkflowHooks: []*valid.WorkflowHook{{RunCommand: "must-not-run"}},
+	}}}
+	postWh.RequirementsGate = &events.InstanceRequirementsGate{
+		Selector: events.InstanceProjectSelector{Scope: prodScope(t)},
+		Parser:   &coreconfig.ParserValidator{}, GlobalCfg: postWh.GlobalCfg,
+		WorkingDir: postWh.WorkingDir, VCSClient: postWh.VCSClient,
+		LivePull: fakeLivePullHeadFetcher{head: pull.HeadCommit, base: pull.BaseBranch},
+	}
+	When(postWhWorkingDirLocker.TryLock(pull.BaseRepo, pull.Num, events.DefaultWorkspace, events.DefaultRepoRelDir, "", command.Plan, events.WorkingDirLockMetadataForPull(pull))).ThenReturn(func() {}, nil)
+	When(postWhWorkingDir.Clone(Any[logging.SimpleLogging](), Eq(ctx.HeadRepo), Eq(pull), Eq(events.DefaultWorkspace))).ThenReturn(repoDir, nil)
+
+	err := postWh.RunPostHooks(ctx, &events.CommentCommand{Name: command.Plan, RepoRelDir: "envs/prod/app"})
+
+	ErrContains(t, "Pull request must be approved", err)
+	whPostWorkflowHookRunner.VerifyWasCalled(Never()).Run(Any[models.WorkflowHookCommandContext](), Any[string](), Any[string](), Any[string](), Any[string]())
 }
 
 func TestRunPostHooks_Clone(t *testing.T) {

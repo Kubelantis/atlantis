@@ -5,15 +5,12 @@ package events
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/runatlantis/atlantis/server/core/config/raw"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
-	"github.com/runatlantis/atlantis/server/core/instance"
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
-	"github.com/runatlantis/atlantis/server/events/vcs"
 )
 
 //go:generate go tool pegomock generate --package mocks -o mocks/mock_command_requirement_handler.go CommandRequirementHandler
@@ -40,8 +37,6 @@ type DefaultCommandRequirementHandler struct {
 	// PlanRiskMaxUnapproved enables the plan risk apply gate: plans rated
 	// above it need pull request approval. Empty disables the gate.
 	PlanRiskMaxUnapproved models.PlanRiskTier
-	VCSClient             vcs.Client
-	InstanceScope         *instance.Scope
 }
 
 func (a *DefaultCommandRequirementHandler) ValidateProjectDependencies(ctx command.ProjectContext) (failure string, err error) {
@@ -136,16 +131,8 @@ func (a *DefaultCommandRequirementHandler) validateCommandRequirement(repoDir st
 				ctx.Log.Info("skipping approval requirement for opted-in API call without PR number")
 				continue
 			}
-			if !a.approvedRequirementSatisfied(ctx) {
+			if !ctx.PullReqStatus.ApprovalStatus.IsApproved {
 				return fmt.Sprintf("Pull request must be approved according to the project's approval rules before running %s.", cmd), nil
-			}
-		case raw.CodeOwnersRequirement:
-			if skipPRRequirements {
-				ctx.Log.Info("skipping CODEOWNERS requirement for opted-in API call without PR number")
-				continue
-			}
-			if err := a.validateCodeOwners(ctx); err != nil {
-				return fmt.Sprintf("CODEOWNERS approval is required before running %s: %s.", cmd, err), nil
 			}
 		// this should come before mergeability check since mergeability is a superset of this check.
 		case valid.PoliciesPassedCommandReq:
@@ -182,67 +169,6 @@ func (a *DefaultCommandRequirementHandler) validateCommandRequirement(repoDir st
 	}
 	// Passed all requirements configured.
 	return "", nil
-}
-
-func (a *DefaultCommandRequirementHandler) approvedRequirementSatisfied(ctx command.ProjectContext) bool {
-	status := ctx.PullReqStatus.ApprovalStatus
-	if a.InstanceScope == nil || len(a.InstanceScope.Approvers) == 0 {
-		return status.IsApproved
-	}
-	if !status.IsApproved {
-		return false
-	}
-	for _, approval := range status.Approvals {
-		if approval.AccountID == "" || !slices.Contains(a.InstanceScope.Approvers, approval.AccountID) {
-			continue
-		}
-		if strings.EqualFold(approval.Username, ctx.Pull.Author) || approval.HeadCommit == "" || approval.HeadCommit != ctx.Pull.HeadCommit {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-func (a *DefaultCommandRequirementHandler) validateCodeOwners(ctx command.ProjectContext) error {
-	if a.VCSClient == nil {
-		return fmt.Errorf("VCS client is not configured")
-	}
-	modifiedFiles, err := a.VCSClient.GetModifiedFiles(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull)
-	if err != nil {
-		return fmt.Errorf("getting modified files: %w", err)
-	}
-	var content []byte
-	found := false
-	for _, filename := range codeOwnersLocations {
-		found, content, err = a.VCSClient.GetFileContent(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.BaseBranch, filename)
-		if err != nil {
-			return fmt.Errorf("reading base-branch %s: %w", filename, err)
-		}
-		if found {
-			break
-		}
-	}
-	if !found {
-		return fmt.Errorf("base branch %q has no CODEOWNERS file", ctx.Pull.BaseBranch)
-	}
-	approvals := slices.Clone(ctx.PullReqStatus.ApprovalStatus.Approvals)
-	for i := range approvals {
-		if approvals[i].Username == "" {
-			continue
-		}
-		teams, err := a.VCSClient.GetTeamNamesForUser(ctx.Log, ctx.Pull.BaseRepo, models.User{Username: approvals[i].Username})
-		if err != nil {
-			return fmt.Errorf("resolving teams for approver %q: %w", approvals[i].Username, err)
-		}
-		for _, team := range teams {
-			approvals[i].Teams = append(approvals[i].Teams, team)
-			if !strings.Contains(team, "/") && ctx.Pull.BaseRepo.Owner != "" {
-				approvals[i].Teams = append(approvals[i].Teams, ctx.Pull.BaseRepo.Owner+"/"+team)
-			}
-		}
-	}
-	return EvaluateCodeOwners(content, modifiedFiles, approvals, ctx.Pull.Author, ctx.Pull.HeadCommit)
 }
 
 // mergeableIgnoringOtherProjectPlans reports whether the merge request should be

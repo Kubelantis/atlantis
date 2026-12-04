@@ -386,7 +386,7 @@ func (a *APIController) checkApplyLock() (int, error) {
 
 func apiErrorStatusCode(err error) int {
 	var scopeDenied *events.ErrInstanceScopeDenied
-	if errors.Is(err, events.ErrTeamAllowlistDenied) || errors.As(err, &scopeDenied) {
+	if errors.Is(err, events.ErrTeamAllowlistDenied) || errors.Is(err, events.ErrInstancePlanRequirements) || errors.As(err, &scopeDenied) {
 		return http.StatusForbidden
 	}
 	return http.StatusInternalServerError
@@ -976,7 +976,7 @@ func (a *APIController) apiPlan(request *APIRequest, ctx *command.Context) (*com
 				}
 			}
 			if ctx.CommandSkipped {
-				return nil, events.ErrReviewerGate
+				return nil, events.ErrInstancePlanRequirements
 			}
 		}
 
@@ -1065,7 +1065,7 @@ func (a *APIController) apiApply(request *APIRequest, ctx *command.Context) (*co
 				}
 			}
 			if ctx.CommandSkipped {
-				return nil, events.ErrReviewerGate
+				return nil, events.ErrInstancePlanRequirements
 			}
 		}
 
@@ -1546,7 +1546,7 @@ func (e *apiRemediationExecutor) ExecutePlan(repository, ref, vcsType, projectNa
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
 	}
 	if ctx.CommandSkipped {
-		return "", nil, events.ErrReviewerGate
+		return "", nil, events.ErrInstancePlanRequirements
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
@@ -1635,7 +1635,7 @@ func (e *apiRemediationExecutor) ExecuteApplyProjects(repository, ref, vcsType s
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
 	}
 	if ctx.CommandSkipped {
-		return nil, events.ErrReviewerGate
+		return nil, events.ErrInstancePlanRequirements
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
@@ -1737,7 +1737,7 @@ func (e *apiRemediationExecutor) ExecuteApply(repository, ref, vcsType, projectN
 		e.logger.Warn("pre-workflow hook error (continuing): %v", err)
 	}
 	if ctx.CommandSkipped {
-		return "", events.ErrReviewerGate
+		return "", events.ErrInstancePlanRequirements
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
 
@@ -2497,7 +2497,7 @@ func (a *APIController) DetectDrift(w http.ResponseWriter, r *http.Request) {
 		a.Logger.Warn("pre-workflow hook error (continuing): %v", err)
 	}
 	if ctx.CommandSkipped {
-		responder.Forbidden(w, r, events.ErrReviewerGate.Error())
+		responder.Forbidden(w, r, events.ErrInstancePlanRequirements.Error())
 		return
 	}
 	ctx.PreWorkflowHooksAlreadyRun = true
@@ -2512,7 +2512,7 @@ func (a *APIController) DetectDrift(w http.ResponseWriter, r *http.Request) {
 	result, err := a.apiPlan(apiRequest, ctx)
 	if err != nil {
 		var scopeDenied *events.ErrInstanceScopeDenied
-		if errors.Is(err, events.ErrTeamAllowlistDenied) || errors.As(err, &scopeDenied) {
+		if errors.Is(err, events.ErrTeamAllowlistDenied) || errors.Is(err, events.ErrInstancePlanRequirements) || errors.As(err, &scopeDenied) {
 			responder.Forbidden(w, r, err.Error())
 			return
 		}

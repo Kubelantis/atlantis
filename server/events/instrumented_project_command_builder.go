@@ -25,6 +25,14 @@ type InstrumentedProjectCommandBuilder struct {
 	scope  tally.Scope
 }
 
+func (b *InstrumentedProjectCommandBuilder) SetInstanceRequirementsGate(gate *InstanceRequirementsGate) {
+	if scoped, ok := b.ProjectCommandBuilder.(interface {
+		SetInstanceRequirementsGate(*InstanceRequirementsGate)
+	}); ok {
+		scoped.SetInstanceRequirementsGate(gate)
+	}
+}
+
 func (b *InstrumentedProjectCommandBuilder) BuildApplyCommands(ctx *command.Context, comment *CommentCommand) ([]command.ProjectContext, error) {
 	return b.buildAndEmitStats(
 		"apply",

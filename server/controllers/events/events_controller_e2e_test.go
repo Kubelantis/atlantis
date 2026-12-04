@@ -1522,7 +1522,7 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 				RunCommand: "some post dummy command",
 			},
 		},
-		PolicyCheckEnabled: userConfig.EnablePolicyChecksFlag,
+		PolicyCheckEnabled: opt.userConfig.EnablePolicyChecksFlag,
 	}
 	globalCfg := valid.NewGlobalCfgFromArgs(globalCfgArgs)
 	expCfgPath := filepath.Join(absRepoPath(t, repoDir), "repos.yaml")
@@ -1572,7 +1572,7 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 	statsScope := metricstest.NewLoggingScope(t, logger, "atlantis")
 
 	projectCommandBuilder := events.NewProjectCommandBuilder(
-		userConfig.EnablePolicyChecksFlag,
+		opt.userConfig.EnablePolicyChecksFlag,
 		parser,
 		&events.DefaultProjectFinder{},
 		e2eVCSClient,
@@ -1650,7 +1650,6 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 		CommandRequirementHandler: &events.DefaultCommandRequirementHandler{
 			WorkingDir:            workingDir,
 			PlanRiskMaxUnapproved: opt.planRiskMaxUnapproved,
-			InstanceScope:         opt.instanceScope,
 		},
 		PlanRiskAssessor:    opt.planRiskAssessor,
 		CancellationTracker: cancellationTracker,
@@ -1693,7 +1692,7 @@ func setupE2E(t *testing.T, repoDir string, opt setupOption) (events_controllers
 		projectCommandRunner,
 		parallelPoolSize,
 		false,
-		userConfig.QuietPolicyChecks,
+		opt.userConfig.QuietPolicyChecks,
 	)
 
 	e2ePullReqStatusFetcher := vcs.NewPullReqStatusFetcher(e2eVCSClient, "atlantis-test", []string{})

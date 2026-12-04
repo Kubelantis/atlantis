@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -302,22 +301,11 @@ func (g *Client) PullIsApproved(logger logging.SimpleLogging, repo models.Repo, 
 		return approvalStatus, err
 	}
 	if approvals.ApprovalsLeft > 0 {
-		approvalStatus.IsApproved = false
-	} else {
-		approvalStatus.IsApproved = true
+		return approvalStatus, nil
 	}
-	for _, approvedBy := range approvals.ApprovedBy {
-		if approvedBy == nil || approvedBy.User == nil || strings.EqualFold(approvedBy.User.Username, pull.Author) {
-			continue
-		}
-		approvalStatus.Approvals = append(approvalStatus.Approvals, models.PullApproval{
-			AccountID: strconv.Itoa(approvedBy.User.ID), Username: approvedBy.User.Username,
-		})
-	}
-	if len(approvalStatus.Approvals) > 0 {
-		approvalStatus.ApprovedBy = approvalStatus.Approvals[0].Username
-	}
-	return approvalStatus, nil
+	return models.ApprovalStatus{
+		IsApproved: true,
+	}, nil
 }
 
 // PullIsMergeable returns true if the merge request can be merged.

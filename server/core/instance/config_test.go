@@ -30,7 +30,6 @@ instances:
   prod:
     owned_dirs: ['^envs/prod(?:/|$)']
     bot: atlantis-prod-bot
-    approvers: ['account-1', 'account-2']
 `)
 
 	installation, err := instance.Load(path)
@@ -50,9 +49,6 @@ instances:
 	}
 	if scope.StatusName != "atlantis/prod" {
 		t.Fatalf("StatusName = %q", scope.StatusName)
-	}
-	if strings.Join(scope.Approvers, ",") != "account-1,account-2" {
-		t.Fatalf("Approvers = %#v", scope.Approvers)
 	}
 
 	for _, dir := range []string{"envs/prod", "envs/prod/network", `envs\prod\network`} {
@@ -113,6 +109,11 @@ func TestLoadRejectsInvalidInstallationMaps(t *testing.T) {
 			name:     "missing bot",
 			yaml:     "instances:\n  prod: {owned_dirs: ['^prod/']}\n",
 			contains: "bot",
+		},
+		{
+			name:     "removed approvers option",
+			yaml:     "instances:\n  prod: {owned_dirs: ['^prod/'], bot: prod-bot, approvers: ['42']}\n",
+			contains: "field approvers not found",
 		},
 		{
 			name:     "missing owned directories",

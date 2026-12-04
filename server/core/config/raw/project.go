@@ -21,7 +21,6 @@ import (
 const (
 	DefaultWorkspace      = "default"
 	ApprovedRequirement   = "approved"
-	CodeOwnersRequirement = "code_owners"
 	MergeableRequirement  = "mergeable"
 	UnDivergedRequirement = "undiverged"
 )
@@ -265,8 +264,8 @@ func validProjectName(name string) bool {
 func validPlanReq(value any) error {
 	reqs := value.([]string)
 	for _, r := range reqs {
-		if r != ApprovedRequirement && r != CodeOwnersRequirement && r != MergeableRequirement && r != UnDivergedRequirement {
-			return fmt.Errorf("%q is not a valid plan_requirement, only %q, %q, %q and %q are supported", r, ApprovedRequirement, CodeOwnersRequirement, MergeableRequirement, UnDivergedRequirement)
+		if r != ApprovedRequirement && r != MergeableRequirement && r != UnDivergedRequirement {
+			return fmt.Errorf("%q is not a valid plan_requirement, only %q, %q and %q are supported", r, ApprovedRequirement, MergeableRequirement, UnDivergedRequirement)
 		}
 	}
 	return nil
@@ -275,8 +274,8 @@ func validPlanReq(value any) error {
 func validApplyReq(value any) error {
 	reqs := value.([]string)
 	for _, r := range reqs {
-		if r != ApprovedRequirement && r != CodeOwnersRequirement && r != MergeableRequirement && r != UnDivergedRequirement {
-			return fmt.Errorf("%q is not a valid apply_requirement, only %q, %q, %q and %q are supported", r, ApprovedRequirement, CodeOwnersRequirement, MergeableRequirement, UnDivergedRequirement)
+		if r != ApprovedRequirement && r != MergeableRequirement && r != UnDivergedRequirement {
+			return fmt.Errorf("%q is not a valid apply_requirement, only %q, %q and %q are supported", r, ApprovedRequirement, MergeableRequirement, UnDivergedRequirement)
 		}
 	}
 	return nil
@@ -285,8 +284,8 @@ func validApplyReq(value any) error {
 func validImportReq(value any) error {
 	reqs := value.([]string)
 	for _, r := range reqs {
-		if r != ApprovedRequirement && r != CodeOwnersRequirement && r != MergeableRequirement && r != UnDivergedRequirement {
-			return fmt.Errorf("%q is not a valid import_requirement, only %q, %q, %q and %q are supported", r, ApprovedRequirement, CodeOwnersRequirement, MergeableRequirement, UnDivergedRequirement)
+		if r != ApprovedRequirement && r != MergeableRequirement && r != UnDivergedRequirement {
+			return fmt.Errorf("%q is not a valid import_requirement, only %q, %q and %q are supported", r, ApprovedRequirement, MergeableRequirement, UnDivergedRequirement)
 		}
 	}
 	return nil

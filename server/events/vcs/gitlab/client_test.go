@@ -1993,25 +1993,6 @@ func TestClient_HideOldComments(t *testing.T) {
 	}
 }
 
-func TestClient_PullIsApprovedDoesNotInferReviewedCommit(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v4/projects/example/repo/merge_requests/1/approvals" {
-			t.Errorf("unexpected path %q", r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{"approvals_left":0,"approved_by":[{"user":{"id":42,"username":"reviewer"}}]}`))
-	}))
-	defer server.Close()
-	internal, err := gitlab.NewClient("token", gitlab.WithBaseURL(server.URL))
-	Ok(t, err)
-	client := &Client{Client: internal}
-	status, err := client.PullIsApproved(logging.NewNoopLogger(t), models.Repo{FullName: "example/repo"}, models.PullRequest{Num: 1, HeadCommit: "current-head"})
-	Ok(t, err)
-	Equals(t, true, status.IsApproved)
-	Equals(t, []models.PullApproval{{AccountID: "42", Username: "reviewer"}}, status.Approvals)
-}
-
 func TestClient_GetPullLabels(t *testing.T) {
 	logger := logging.NewNoopLogger(t)
 	mergeSuccessWithLabel, err := os.ReadFile("testdata/merge-success-with-label.json")

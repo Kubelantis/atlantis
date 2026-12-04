@@ -261,18 +261,11 @@ func TestClient_PullIsApproved(t *testing.T) {
 				repo, models.PullRequest{
 					Num:        1,
 					HeadBranch: "branch",
-					HeadCommit: "current-head",
 					Author:     "author",
 					BaseRepo:   repo,
 				})
 			Ok(t, err)
 			Equals(t, c.exp, approvalStatus.IsApproved)
-			if c.exp {
-				Assert(t, len(approvalStatus.Approvals) > 0, "expected approval details")
-				for _, approval := range approvalStatus.Approvals {
-					Equals(t, "", approval.HeadCommit)
-				}
-			}
 		})
 	}
 }

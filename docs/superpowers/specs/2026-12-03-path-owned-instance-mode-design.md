@@ -14,7 +14,7 @@ Allow one infrastructure repository to be served by separate Atlantis installati
 - Disable the shared `run` alias in instance mode while retaining the selected command and bot mention.
 - Filter configured and auto-discovered projects by `owned_dirs` before hooks or execution.
 - Refuse targeted commands outside owned directories.
-- Gate pull-request code execution with stable-ID approvers and optional base-branch CODEOWNERS approval.
+- Gate pull-request code execution with Atlantis's existing plan requirements and delegate reviewer policy to the VCS.
 - Provide `validate-instances` and Bitbucket Cloud single-file reads.
 
 ## Non-goals
@@ -35,8 +35,8 @@ repos:
   autodiscover:
     mode: enabled
     ignore_paths: [envs/prod/modules/**]
-  plan_requirements: [approved, code_owners]
-  apply_requirements: [approved, code_owners, undiverged]
+  plan_requirements: [approved, mergeable]
+  apply_requirements: [approved, mergeable, undiverged]
 ```
 
 `--instance-config` points at the installation map:
@@ -49,7 +49,6 @@ instances:
   prod:
     owned_dirs: ['^envs/prod/']
     bot: atlantis-prod-bot
-    approvers: ['user-stable-id']
 ```
 
 An entry may override `executable_name` and `status_name`; otherwise they are `atlantis-<name>` and `atlantis/<name>`. Instance names use `^[a-z][a-z0-9-]{0,62}$`. Owned-directory expressions must be repository-relative and anchored with `^`. Validation rejects duplicate YAML keys, invalid expressions, shared bots/commands/statuses, and patterns whose literal prefixes overlap.
@@ -60,9 +59,9 @@ Instance mode accepts only its derived executable name and `@<bot>` mention. It 
 
 Ownership is checked before pre-workflow hooks and again when project contexts are built so a hook cannot move work across the boundary. The API and drift paths use the same scope evaluator.
 
-## Reviewer gate
+## Pre-execution requirements
 
-`approvers` restricts the existing `approved` requirement to stable account IDs. `code_owners` is accepted for plan, apply, and import requirements and checks approvals against CODEOWNERS read from the base branch. The gate runs before hooks, tool discovery, or plan execution. Neither mechanism accepts the pull-request author's approval.
+Instance mode checks existing plan requirements before hooks and executable discovery. The VCS decides reviewer identity, Code Owner eligibility, and when to dismiss approvals. Missing native PR state prevents execution when a configured requirement needs it.
 
 ## Compatibility and rollout
 

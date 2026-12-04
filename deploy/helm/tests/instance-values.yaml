@@ -8,4 +8,3 @@ instanceConfig: |
     prod:
       owned_dirs: ['^envs/prod(?:/|$)']
       bot: prod-atlantis
-      approvers: ['123456']

@@ -30,6 +30,7 @@ type PostWorkflowHooksCommandRunner interface {
 
 // DefaultPostWorkflowHooksCommandRunner is the first step when processing a workflow hook commands.
 type DefaultPostWorkflowHooksCommandRunner struct {
+	RequirementsGate       *InstanceRequirementsGate
 	VCSClient              vcs.Client                     `validate:"required"`
 	WorkingDirLocker       WorkingDirLocker               `validate:"required"`
 	WorkingDir             WorkingDir                     `validate:"required"`
@@ -64,6 +65,10 @@ func (w *DefaultPostWorkflowHooksCommandRunner) RunPostHooks(ctx *command.Contex
 
 	repoDir, err := w.WorkingDir.Clone(ctx.Log, ctx.HeadRepo, ctx.Pull, DefaultWorkspace)
 	if err != nil {
+		return err
+	}
+	if err := w.RequirementsGate.checkHooks(ctx, cmd, repoDir); err != nil {
+		ctx.Log.Warn("post-workflow requirements failed: %s", err)
 		return err
 	}
 

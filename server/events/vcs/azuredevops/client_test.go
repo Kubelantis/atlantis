@@ -536,15 +536,10 @@ func TestAzureDevopsClient_PullIsApproved(t *testing.T) {
 						Hostname: "dev.azure.com",
 					},
 				}, models.PullRequest{
-					Num:        1,
-					HeadCommit: "current-head",
+					Num: 1,
 				})
 			Ok(t, err)
 			Equals(t, c.expApproved, approvalStatus.IsApproved)
-			if c.expApproved {
-				Equals(t, 1, len(approvalStatus.Approvals))
-				Equals(t, "", approvalStatus.Approvals[0].HeadCommit)
-			}
 		})
 	}
 }
