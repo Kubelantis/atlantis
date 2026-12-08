@@ -396,6 +396,7 @@ func TestCleanUpPullWithCorrectJobContext(t *testing.T) {
 
 type countingPlanStore struct {
 	deleteForPullCalls int
+	projects           []string
 }
 
 func (s *countingPlanStore) Save(command.ProjectContext, string) error   { return nil }
@@ -409,8 +410,46 @@ func (s *countingPlanStore) DeleteForPull(models.Repo, int, planstore.Fence) err
 	s.deleteForPullCalls++
 	return nil
 }
-func (s *countingPlanStore) DeletePlanForProject(models.Repo, int, string, string, string, planstore.Fence) error {
+func (s *countingPlanStore) DeletePlanForProject(_ models.Repo, _ int, _ string, path string, _ string, _ planstore.Fence) error {
+	s.projects = append(s.projects, path)
 	return nil
+}
+
+func TestCleanUpPullInstanceModeCleansOnlyOwnedStoredWork(t *testing.T) {
+	RegisterMockTestingT(t)
+	logger := logging.NewNoopLogger(t)
+	workingDir := mocks.NewMockWorkingDir()
+	ctrl := gomock.NewController(t)
+	locker := lockmocks.NewMockLocker(ctrl)
+	database := kubedbtest.New(t)
+	t.Cleanup(func() { database.Close() })
+	results := []command.ProjectResult{
+		{RepoRelDir: "envs/prod/removed", Workspace: "default", ProjectName: "prod"},
+		{RepoRelDir: "envs/dev/app", Workspace: "default", ProjectName: "dev"},
+	}
+	_, err := database.UpdatePullWithResults(testdata.Pull, results)
+	Ok(t, err)
+	prod := models.ProjectLock{Pull: testdata.Pull, Workspace: "default", Project: models.Project{Path: "envs/prod/removed", ProjectName: "prod"}}
+	dev := models.ProjectLock{Pull: testdata.Pull, Workspace: "default", Project: models.Project{Path: "envs/dev/app", ProjectName: "dev"}}
+	locker.EXPECT().List().Return(map[string]models.ProjectLock{"prod": prod, "dev": dev}, nil)
+	locker.EXPECT().UnlockExact(prod).Return(&prod, nil)
+	store := &countingPlanStore{}
+	pce := events.PullClosedExecutor{
+		Locker: locker, VCSClient: vcsmocks.NewMockClient(), WorkingDir: workingDir, Database: database, PlanStore: store,
+		InstanceSelector: events.InstanceProjectSelector{Scope: prodScope(t)},
+	}
+
+	err = pce.CleanUpPull(logger, testdata.GithubRepo, testdata.Pull)
+
+	Ok(t, err)
+	Equals(t, []string{"envs/prod/removed"}, store.projects)
+	Equals(t, 0, store.deleteForPullCalls)
+	status, err := database.GetPullStatus(testdata.Pull)
+	Ok(t, err)
+	Assert(t, status != nil, "instance cleanup deleted the shared pull status")
+	Equals(t, models.DiscardedPlanStatus, status.Projects[0].Status)
+	Assert(t, status.Projects[1].Status != models.DiscardedPlanStatus, "foreign project status was discarded")
+	workingDir.VerifyWasCalledOnce().Delete(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(testdata.Pull))
 }
 
 // Closing a pull while one of its commands runs doesn't delete its files or

@@ -239,6 +239,10 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			return nil, fmt.Errorf("parsing --%s: %w", config.RepoConfigJSONFlag, err)
 		}
 	}
+	instanceScope, err := ConfigureInstance(&userConfig, globalCfg)
+	if err != nil {
+		return nil, fmt.Errorf("configuring instance mode: %w", err)
+	}
 
 	statsScope, statsReporter, closer, err := metrics.NewScope(globalCfg.Metrics, logger, userConfig.StatsNamespace)
 
@@ -615,6 +619,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		WorkingDir:       workingDir,
 		WorkingDirLocker: workingDirLocker,
 		Database:         database,
+		InstanceSelector: events.InstanceProjectSelector{Scope: instanceScope},
 	}
 
 	eventParser := &events.EventParser{
@@ -652,6 +657,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		allowCommands,
 		userConfig.ToBlockedExtraArgs(),
 	)
+	commentParser.StrictExecutable = instanceScope != nil
 	defaultTfDistribution := distribution
 
 	var defaultTfVersion *version.Version
@@ -678,11 +684,27 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		Drainer:         drainer,
 		AtlantisVersion: config.AtlantisVersion,
 	}
+	pullReqStatusFetcher := vcs.NewPullReqStatusFetcher(vcsClient, userConfig.VCSStatusName, strings.Split(userConfig.IgnoreVCSStatusNames, ","))
+	instanceRequirementsGate := &events.InstanceRequirementsGate{
+		Selector:             events.InstanceProjectSelector{Scope: instanceScope},
+		Parser:               parserValidator,
+		GlobalCfg:            globalCfg,
+		WorkingDir:           workingDir,
+		VCSClient:            vcsClient,
+		IgnoreVCSStatusNames: strings.Split(userConfig.IgnoreVCSStatusNames, ","),
+		LivePull:             livePullHeadFetcher,
+	}
 	preWorkflowHooksCommandRunner := &events.DefaultPreWorkflowHooksCommandRunner{
-		VCSClient:        vcsClient,
-		GlobalCfg:        globalCfg,
-		WorkingDirLocker: workingDirLocker,
-		WorkingDir:       workingDir,
+		RequirementsGate:      instanceRequirementsGate,
+		InstanceSelector:      events.InstanceProjectSelector{Scope: instanceScope},
+		ParserValidator:       parserValidator,
+		ProjectFinder:         &events.DefaultProjectFinder{},
+		AutoDetectModuleFiles: userConfig.AutoplanModulesFromProjects,
+		AutoDiscoverMode:      userConfig.AutoDiscoverModeFlag,
+		VCSClient:             vcsClient,
+		GlobalCfg:             globalCfg,
+		WorkingDirLocker:      workingDirLocker,
+		WorkingDir:            workingDir,
 		PreWorkflowHookRunner: runtime.DefaultPreWorkflowHookRunner{
 			OutputHandler: projectCmdOutputHandler,
 		},
@@ -690,6 +712,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		Router:              router,
 	}
 	postWorkflowHooksCommandRunner := &events.DefaultPostWorkflowHooksCommandRunner{
+		RequirementsGate: instanceRequirementsGate,
 		VCSClient:        vcsClient,
 		GlobalCfg:        globalCfg,
 		WorkingDirLocker: workingDirLocker,
@@ -715,6 +738,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		LogStreamResourceCleaner: projectCmdOutputHandler,
 		VCSClient:                vcsClient,
 		PlanStore:                planStore,
+		InstanceSelector:         events.InstanceProjectSelector{Scope: instanceScope},
 	}
 	// The close webhook marks a pull closed before its cleanup, which runs
 	// only while the mark is there; commands clear the mark of a reopened
@@ -727,7 +751,6 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	pullClosedExecutor := events.NewInstrumentedPullClosedExecutor(statsScope, logger, basePullClosedExecutor)
 
 	projectFinder := &events.DefaultProjectFinder{}
-	pullReqStatusFetcher := vcs.NewPullReqStatusFetcher(vcsClient, userConfig.VCSStatusName, strings.Split(userConfig.IgnoreVCSStatusNames, ","))
 	projectCommandBuilder := events.NewInstrumentedProjectCommandBuilder(
 		logger,
 		policyChecksEnabled,
@@ -757,6 +780,8 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.SharePlanDir,
 		pullReqStatusFetcher,
 	)
+	projectCommandBuilder.SetInstanceScope(instanceScope)
+	projectCommandBuilder.SetInstanceRequirementsGate(instanceRequirementsGate)
 
 	showStepRunner, err := runtime.NewShowStepRunner(terraformClient, defaultTfDistribution, defaultTfVersion)
 
@@ -1010,6 +1035,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	}
 
 	commandRunner := &events.DefaultCommandRunner{
+		InstanceScope:                  instanceScope,
 		ClosedPulls:                    closedPulls,
 		LivePullFetcher:                livePullHeadFetcher,
 		VCSClient:                      vcsClient,
@@ -1053,6 +1079,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		WorkingDir:         workingDir,
 		WorkingDirLocker:   workingDirLocker,
 		DeleteLockCommand:  deleteLockCommand,
+		InstanceSelector:   events.InstanceProjectSelector{Scope: instanceScope},
 	}
 
 	wsMux := websocket.NewMultiplexor(
@@ -1100,13 +1127,18 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		LivePullHeadFetcher:             livePullHeadFetcher,
 		ClosedPulls:                     closedPulls,
 		SilenceVCSStatusNoProjects:      userConfig.SilenceVCSStatusNoProjects,
+		InstanceScope:                   instanceScope,
 	}
 
 	if userConfig.EnableDriftDetection {
 		logger.Info("Drift detection is enabled")
 		driftStorage := drift.NewInMemoryStorage()
 		apiController.DriftStorage = driftStorage
-		apiController.RemediationService = drift.NewInMemoryRemediationService(driftStorage)
+		remediationService := drift.NewInMemoryRemediationService(driftStorage)
+		if instanceScope != nil {
+			remediationService.SetPathOwner(instanceScope.OwnsDir)
+		}
+		apiController.RemediationService = remediationService
 
 		driftWebhookSender, err := webhooks.NewDriftWebhookSender(webhooksConfig, webhookClients)
 		if err != nil {

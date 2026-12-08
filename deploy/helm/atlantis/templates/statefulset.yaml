@@ -84,6 +84,10 @@ spec:
               value: {{ .Values.repoAllowlist | quote }}
             - name: ATLANTIS_REPO_CONFIG
               value: /etc/atlantis/repos.yaml
+            {{- if .Values.instanceConfig }}
+            - name: ATLANTIS_INSTANCE_CONFIG
+              value: /etc/atlantis/instances.yaml
+            {{- end }}
             - name: ATLANTIS_DATA_DIR
               value: /atlantis-data
             - name: ATLANTIS_LOG_LEVEL

@@ -46,6 +46,7 @@ var NonOverridableApplyReqs = []string{PoliciesPassedCommandReq}
 
 // GlobalCfg is the final parsed version of server-side repo config.
 type GlobalCfg struct {
+	Instance       string
 	Repos          []Repo
 	PolicySets     PolicySets
 	Metrics        Metrics

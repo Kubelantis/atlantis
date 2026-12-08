@@ -204,6 +204,33 @@ func TestUpdateCombinedCount(t *testing.T) {
 	}
 }
 
+func TestUpdateCombinedCountNoOwnedWork(t *testing.T) {
+	RegisterMockTestingT(t)
+	logger := logging.NewNoopLogger(t)
+	client := mocks.NewMockClient()
+	updater := events.DefaultCommitStatusUpdater{Client: client, StatusName: "atlantis-production"}
+
+	err := updater.UpdateCombinedCount(
+		logger,
+		models.Repo{},
+		models.PullRequest{},
+		models.SuccessCommitStatus,
+		command.Plan,
+		models.ProjectCounts{NoOwnedWorkInstance: "production"},
+	)
+	Ok(t, err)
+
+	client.VerifyWasCalledOnce().UpdateStatus(
+		logger,
+		models.Repo{},
+		models.PullRequest{},
+		models.SuccessCommitStatus,
+		"atlantis-production/plan",
+		"No projects owned by instance \"production\" are affected.",
+		"",
+	)
+}
+
 func TestUpdateCombinedCountNoChanges(t *testing.T) {
 	logger := logging.NewNoopLogger(t)
 	cases := []struct {

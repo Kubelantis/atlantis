@@ -19,6 +19,7 @@ import (
 	"github.com/runatlantis/atlantis/server/core/cdktn"
 	"github.com/runatlantis/atlantis/server/core/config/raw"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
+	"github.com/runatlantis/atlantis/server/core/instance"
 	"github.com/runatlantis/atlantis/server/core/runtime"
 	"github.com/runatlantis/atlantis/server/core/terraform/tfclient"
 	"github.com/runatlantis/atlantis/server/core/terragrunt"
@@ -272,6 +273,10 @@ type ProjectCommandBuilder interface {
 // This class combines the data from the comment and any atlantis.yaml file or
 // Atlantis server config and then generates a set of contexts.
 type DefaultProjectCommandBuilder struct {
+	// InstanceSelector is the operator-owned project boundary. A zero value
+	// preserves legacy single-instance behavior.
+	InstanceSelector InstanceProjectSelector
+	RequirementsGate *InstanceRequirementsGate
 	// Parses and validates server-side repo config files and repo-level atlantis.yaml files.
 	ParserValidator *config.ParserValidator
 	// Determines which projects were modified in a given pull request.
@@ -329,6 +334,30 @@ type DefaultProjectCommandBuilder struct {
 	PullReqStatusFetcher vcs.PullReqStatusFetcher
 }
 
+// SetInstanceScope applies the selected operator-owned scope after the shared
+// constructor has built the legacy-compatible command builder.
+func (p *DefaultProjectCommandBuilder) SetInstanceScope(scope *instance.Scope) {
+	p.InstanceSelector = InstanceProjectSelector{Scope: scope}
+}
+
+func (p *DefaultProjectCommandBuilder) SetInstanceRequirementsGate(gate *InstanceRequirementsGate) {
+	p.RequirementsGate = gate
+}
+
+func (p *DefaultProjectCommandBuilder) authorizeCommentTarget(cmd *CommentCommand) error {
+	if cmd == nil || cmd.RepoRelDir == "" {
+		return nil
+	}
+	return p.InstanceSelector.AuthorizeDir(cmd.RepoRelDir)
+}
+
+func (p *DefaultProjectCommandBuilder) authorizeProjectContexts(contexts []command.ProjectContext, err error) ([]command.ProjectContext, error) {
+	if err != nil {
+		return nil, err
+	}
+	return p.InstanceSelector.FilterProjectContexts(contexts)
+}
+
 func (p *DefaultProjectCommandBuilder) withLocalSharePlanDir(projCtxs []command.ProjectContext) []command.ProjectContext {
 	for i := range projCtxs {
 		projCtxs[i].LocalSharePlanDir = p.LocalSharePlanDir
@@ -375,60 +404,78 @@ func (p *DefaultProjectCommandBuilder) BuildAutoplanCommands(ctx *command.Contex
 		}
 		autoplanEnabled = append(autoplanEnabled, projCtx)
 	}
-	return autoplanEnabled, nil
+	return p.authorizeProjectContexts(autoplanEnabled, nil)
 }
 
 // See ProjectCommandBuilder.BuildPlanCommands.
 func (p *DefaultProjectCommandBuilder) BuildPlanCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
+	if err := p.authorizeCommentTarget(cmd); err != nil {
+		return nil, err
+	}
 	if cmd.DiscoverAllProjects {
 		ctx.Log.Debug("Building plan command for all configured and auto-discovered projects")
-		return p.buildAllProjectsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose)
+		return p.authorizeProjectContexts(p.buildAllProjectsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose))
 	}
 	if !cmd.IsForSpecificProject() {
 		ctx.Log.Debug("Building plan command for all affected projects")
-		return p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose)
+		return p.authorizeProjectContexts(p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose))
 	}
 	ctx.Log.Debug("Building plan command for specific project with directory: '%v', workspace: '%v', project: '%v'",
 		cmd.RepoRelDir, cmd.Workspace, cmd.ProjectName)
-	return p.buildProjectPlanCommand(ctx, cmd)
+	return p.authorizeProjectContexts(p.buildProjectPlanCommand(ctx, cmd))
 }
 
 // See ProjectCommandBuilder.BuildApplyCommands.
 func (p *DefaultProjectCommandBuilder) BuildApplyCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
-	if !cmd.IsForSpecificProject() {
-		return p.buildAllProjectCommandsByPlan(ctx, cmd)
+	if err := p.authorizeCommentTarget(cmd); err != nil {
+		return nil, err
 	}
-	return p.buildProjectCommand(ctx, cmd)
+	if !cmd.IsForSpecificProject() {
+		return p.authorizeProjectContexts(p.buildAllProjectCommandsByPlan(ctx, cmd))
+	}
+	return p.authorizeProjectContexts(p.buildProjectCommand(ctx, cmd))
 }
 
 func (p *DefaultProjectCommandBuilder) BuildApprovePoliciesCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
-	if !cmd.IsForSpecificProject() {
-		return p.buildAllProjectCommandsByPlan(ctx, cmd)
+	if err := p.authorizeCommentTarget(cmd); err != nil {
+		return nil, err
 	}
-	return p.buildProjectCommand(ctx, cmd)
+	if !cmd.IsForSpecificProject() {
+		return p.authorizeProjectContexts(p.buildAllProjectCommandsByPlan(ctx, cmd))
+	}
+	return p.authorizeProjectContexts(p.buildProjectCommand(ctx, cmd))
 }
 
 func (p *DefaultProjectCommandBuilder) BuildVersionCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
-	if !cmd.IsForSpecificProject() {
-		return p.buildAllProjectCommandsByPlan(ctx, cmd)
+	if err := p.authorizeCommentTarget(cmd); err != nil {
+		return nil, err
 	}
-	return p.buildProjectCommand(ctx, cmd)
+	if !cmd.IsForSpecificProject() {
+		return p.authorizeProjectContexts(p.buildAllProjectCommandsByPlan(ctx, cmd))
+	}
+	return p.authorizeProjectContexts(p.buildProjectCommand(ctx, cmd))
 }
 
 func (p *DefaultProjectCommandBuilder) BuildImportCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
+	if err := p.authorizeCommentTarget(cmd); err != nil {
+		return nil, err
+	}
 	if !cmd.IsForSpecificProject() {
 		// import discard a plan file, so use buildAllCommandsByCfg instead buildAllProjectCommandsByPlan.
-		return p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose)
+		return p.authorizeProjectContexts(p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose))
 	}
-	return p.buildProjectCommand(ctx, cmd)
+	return p.authorizeProjectContexts(p.buildProjectCommand(ctx, cmd))
 }
 
 func (p *DefaultProjectCommandBuilder) BuildStateRmCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
+	if err := p.authorizeCommentTarget(cmd); err != nil {
+		return nil, err
+	}
 	if !cmd.IsForSpecificProject() {
 		// state rm discard a plan file, so use buildAllCommandsByCfg instead buildAllProjectCommandsByPlan.
-		return p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose)
+		return p.authorizeProjectContexts(p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose))
 	}
-	return p.buildProjectCommand(ctx, cmd)
+	return p.authorizeProjectContexts(p.buildProjectCommand(ctx, cmd))
 }
 
 // shouldSkipClone determines whether we should skip cloning for a given context
@@ -455,6 +502,7 @@ func (p *DefaultProjectCommandBuilder) shouldSkipClone(ctx *command.Context, mod
 	if err != nil {
 		return false, fmt.Errorf("parsing %s: %w", repoCfgFile, err)
 	}
+	repoCfg = p.InstanceSelector.Select(repoCfg)
 	ctx.Log.Info("successfully parsed remote %s file", repoCfgFile)
 
 	// If auto discover is enabled, we never want to skip cloning
@@ -523,7 +571,7 @@ func (p *DefaultProjectCommandBuilder) parseRepoCfg(ctx *command.Context, repoDi
 	}
 	ctx.Log.Info("successfully parsed %s file", repoCfgFile)
 	repoCfg, err = p.withToolProjects(ctx, repoDir, repoCfg)
-	return repoCfg, true, err
+	return p.InstanceSelector.Select(repoCfg), true, err
 }
 
 // discoversToolProjects reports whether the repo's server-side tool finds
@@ -543,7 +591,11 @@ func (p *DefaultProjectCommandBuilder) withToolProjects(ctx *command.Context, re
 	if !ok || !p.autoDiscoverModeEnabled(ctx, repoCfg) {
 		return repoCfg, nil
 	}
-	if err := p.toolDiscoveryAllowed(ctx, tool); err != nil {
+	if p.RequirementsGate != nil && p.InstanceSelector.Scope != nil {
+		if err := p.RequirementsGate.check(ctx, nil, repoDir, repoCfg); err != nil {
+			return repoCfg, err
+		}
+	} else if err := p.toolDiscoveryAllowed(ctx, tool); err != nil {
 		return repoCfg, err
 	}
 	discovered, err := discoverer.Discover(ctx.Log, repoDir)
@@ -562,7 +614,7 @@ func (p *DefaultProjectCommandBuilder) withToolProjects(ctx *command.Context, re
 		projects = append(projects, proj)
 	}
 	repoCfg.Projects = projects
-	return repoCfg, nil
+	return p.InstanceSelector.Select(repoCfg), nil
 }
 
 // toolDiscoveryAllowed enforces the server-side `approved` plan requirement
@@ -818,6 +870,9 @@ func (p *DefaultProjectCommandBuilder) getMergedProjectCfgs(ctx *command.Context
 		ctx.Log.Info("automatically determined that there were %d additional projects modified in this pull request: %s",
 			len(modifiedProjects), modifiedProjects)
 		for _, mp := range modifiedProjects {
+			if err := p.InstanceSelector.AuthorizeDir(mp.Path); err != nil {
+				continue
+			}
 			ctx.Log.Debug("determining config for project at dir: '%s'", mp.Path)
 			absProjectDir := filepath.Join(repoDir, mp.Path)
 			pWorkspace, err := p.ProjectFinder.DetermineWorkspaceFromHCL(ctx.Log, absProjectDir, p.DefaultTFDistribution)
@@ -852,6 +907,9 @@ func (p *DefaultProjectCommandBuilder) getAllMergedProjectCfgs(ctx *command.Cont
 	}
 	ctx.Log.Info("automatically discovered %d additional project(s): %v", len(projectDirs), projectDirs)
 	for _, projectDir := range projectDirs {
+		if err := p.InstanceSelector.AuthorizeDir(projectDir); err != nil {
+			continue
+		}
 		absProjectDir := filepath.Join(repoDir, projectDir)
 		workspace, err := p.ProjectFinder.DetermineWorkspaceFromHCL(ctx.Log, absProjectDir, p.DefaultTFDistribution)
 		if err != nil {
@@ -1158,6 +1216,7 @@ func (p *DefaultProjectCommandBuilder) buildProjectPlanCommand(ctx *command.Cont
 			if err != nil {
 				return pcc, err
 			}
+			repoConfig = p.InstanceSelector.Select(repoConfig)
 			exactAPIProjectIdentity := ctx.API && (cmd.RepoRelDir != "" || cmd.Workspace != "")
 			repoCfgProjects := repoConfig.FindProjectsByName(cmd.ProjectName)
 			if exactAPIProjectIdentity {

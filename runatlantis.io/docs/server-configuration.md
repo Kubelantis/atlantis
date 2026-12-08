@@ -1156,6 +1156,19 @@ Include git untracked files in the Atlantis modified file list.
 Used for example with [pre workflow hooks](pre-workflow-hooks.md) that
 dynamically generate Terraform files.
 
+### `--instance-config`
+
+```bash
+atlantis server --instance-config="/etc/atlantis/installation.yaml"
+# or
+ATLANTIS_INSTANCE_CONFIG="/etc/atlantis/installation.yaml"
+```
+
+Path to the operator-owned installation map used when the server-side repo
+configuration selects an `instance`. The map defines each instance's owned
+directory patterns, bot identity, optional approver account IDs, and optional
+command and status-name overrides. This flag has no effect in legacy mode.
+
 ### `--job-log-dir`
 
 ```bash

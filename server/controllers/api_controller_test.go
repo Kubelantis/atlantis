@@ -25,6 +25,7 @@ import (
 	"github.com/runatlantis/atlantis/server/controllers"
 	"github.com/runatlantis/atlantis/server/core/drift"
 	driftmocks "github.com/runatlantis/atlantis/server/core/drift/mocks"
+	"github.com/runatlantis/atlantis/server/core/instance"
 	"github.com/runatlantis/atlantis/server/core/locking"
 	. "github.com/runatlantis/atlantis/server/core/locking/mocks"
 	"github.com/runatlantis/atlantis/server/events"
@@ -153,6 +154,106 @@ func TestAPIController_Plan(t *testing.T) {
 
 	projectCommandBuilder.VerifyWasCalled(Times(expectedCalls)).BuildPlanCommands(Any[*command.Context](), Any[*events.CommentCommand]())
 	projectCommandRunner.VerifyWasCalled(Times(expectedCalls)).Plan(Any[command.ProjectContext]())
+}
+
+func TestAPIController_InstanceModeRejectsMismatchAndForeignPathsBeforeBuildingCommands(t *testing.T) {
+	installation := instance.Installation{Instances: map[string]instance.Entry{
+		"prod": {OwnedDirs: []string{`^envs/prod(?:/|$)`}, Bot: "prod-bot"},
+	}}
+	scope, err := installation.Select("prod")
+	Ok(t, err)
+
+	tests := []struct {
+		name       string
+		request    controllers.APIRequest
+		wantStatus int
+	}{
+		{
+			name: "instance mismatch",
+			request: controllers.APIRequest{
+				Repository: "Repo", Ref: "main", Type: "Gitlab", Instance: "dev",
+				Paths: []controllers.APIRequestPath{{Directory: "envs/prod/app"}},
+			},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "foreign path",
+			request: controllers.APIRequest{
+				Repository: "Repo", Ref: "main", Type: "Gitlab", Instance: "prod",
+				Paths: []controllers.APIRequestPath{{Directory: "envs/dev/app"}},
+			},
+			wantStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ac, builder, runner := setup(t)
+			ac.InstanceScope = scope
+			body, err := json.Marshal(tt.request)
+			Ok(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewReader(body))
+			req.Header.Set(atlantisTokenHeader, atlantisToken)
+			w := httptest.NewRecorder()
+
+			ac.Plan(w, req)
+
+			Equals(t, tt.wantStatus, w.Code)
+			builder.VerifyWasCalled(Never()).BuildPlanCommands(Any[*command.Context](), Any[*events.CommentCommand]())
+			runner.VerifyWasCalled(Never()).Plan(Any[command.ProjectContext]())
+		})
+	}
+}
+
+func TestAPIController_InstanceModeRejectsForeignDriftPathsBeforeBuildingCommands(t *testing.T) {
+	installation := instance.Installation{Instances: map[string]instance.Entry{
+		"prod": {OwnedDirs: []string{`^envs/prod(?:/|$)`}, Bot: "prod-bot"},
+	}}
+	scope, err := installation.Select("prod")
+	Ok(t, err)
+
+	tests := []struct {
+		name string
+		body any
+		run  func(*controllers.APIController, http.ResponseWriter, *http.Request)
+	}{
+		{
+			name: "detect",
+			body: models.DriftDetectionRequest{
+				Repository: "Repo", Ref: "main", Type: "Gitlab", Instance: "prod",
+				Paths: []models.DriftDetectionPath{{Directory: "envs/dev/app"}},
+			},
+			run: (*controllers.APIController).DetectDrift,
+		},
+		{
+			name: "remediate",
+			body: models.RemediationRequest{
+				Repository: "Repo", Ref: "main", Type: "Gitlab", Instance: "prod",
+				Paths: []models.DriftDetectionPath{{Directory: "envs/dev/app"}},
+			},
+			run: (*controllers.APIController).Remediate,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ac, builder, runner := setup(t)
+			ac.InstanceScope = scope
+			ac.DriftStorage = driftmocks.NewMockStorage()
+			ac.RemediationService = drift.NewInMemoryRemediationService(nil)
+			body, err := json.Marshal(tt.body)
+			Ok(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/drift/"+tt.name, bytes.NewReader(body))
+			req.Header.Set(atlantisTokenHeader, atlantisToken)
+			w := httptest.NewRecorder()
+
+			tt.run(ac, w, req)
+
+			Equals(t, http.StatusForbidden, w.Code)
+			builder.VerifyWasCalled(Never()).BuildPlanCommands(Any[*command.Context](), Any[*events.CommentCommand]())
+			runner.VerifyWasCalled(Never()).Plan(Any[command.ProjectContext]())
+		})
+	}
 }
 
 func TestAPIController_PlanSortsByExecutionOrder(t *testing.T) {
@@ -1344,6 +1445,31 @@ func TestAPIController_ListLocks(t *testing.T) {
 	Equals(t, 123, lock.PullID)
 	Equals(t, "url", lock.PullURL)
 	Equals(t, "jdoe", lock.User)
+}
+
+func TestAPIController_ListLocksFiltersForeignInstancePaths(t *testing.T) {
+	prod := models.ProjectLock{Project: models.Project{Path: "envs/prod/app"}}
+	dev := models.ProjectLock{Project: models.Project{Path: "envs/dev/app"}}
+	ac, _, _ := setup(t, func(config *apiControllerTestConfig) {
+		config.scriptLocks = func(locker *MockLocker) {
+			locker.EXPECT().List().Return(map[string]models.ProjectLock{"prod": prod, "dev": dev}, nil)
+		}
+	})
+	installation := instance.Installation{Instances: map[string]instance.Entry{
+		"prod": {OwnedDirs: []string{`^envs/prod(?:/|$)`}, Bot: "prod-bot"},
+	}}
+	scope, err := installation.Select("prod")
+	Ok(t, err)
+	ac.InstanceScope = scope
+	w := httptest.NewRecorder()
+
+	ac.ListLocks(w, httptest.NewRequest(http.MethodGet, "/api/locks", nil))
+
+	Equals(t, http.StatusOK, w.Code)
+	var result controllers.ListLocksResult
+	Ok(t, json.Unmarshal(w.Body.Bytes(), &result))
+	Equals(t, 1, len(result.Locks))
+	Equals(t, "envs/prod/app", result.Locks[0].ProjectRepoPath)
 }
 
 func TestAPIController_PlanFetchesPullReqStatus(t *testing.T) {

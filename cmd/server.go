@@ -113,6 +113,7 @@ const (
 	GitlabWebhookSecretFlag          = "gitlab-webhook-secret" // nolint: gosec
 	GitlabStatusRetryEnabledFlag     = "gitlab-status-retry-enabled"
 	IncludeGitUntrackedFiles         = "include-git-untracked-files"
+	InstanceConfigFlag               = "instance-config"
 	APISecretFlag                    = "api-secret"
 	HidePrevPlanComments             = "hide-prev-plan-comments"
 	QuietPolicyChecks                = "quiet-policy-checks"
@@ -543,6 +544,9 @@ var stringFlags = map[string]stringFlag{
 	LanguageConfigFileFlag: {
 		description: "Optional path to a custom YAML language catalog that overrides built-in localized strings. " +
 			"Supports partial overrides and can be combined with --language.",
+	},
+	InstanceConfigFlag: {
+		description: "Path to the operator-owned installation map used when server-side repo config selects an instance.",
 	},
 	VCSStatusName: {
 		description:  "Name used to identify Atlantis for pull request statuses.",

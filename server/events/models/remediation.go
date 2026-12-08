@@ -65,6 +65,8 @@ func (s RemediationStatus) IsTerminal() bool {
 
 // RemediationRequest is the API request for POST /api/drift/remediate.
 type RemediationRequest struct {
+	// Instance optionally asserts the selected Atlantis instance name.
+	Instance string `json:"instance,omitempty"`
 	// Repository is the full repository name (owner/repo). Required.
 	Repository string `json:"repository"`
 	// StorageRepository is the internal VCS-host-qualified repository key used

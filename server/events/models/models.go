@@ -828,12 +828,14 @@ func (p PullStatus) StatusCount(status ProjectPlanStatus) int {
 // ProjectCounts holds the success/failure counts for a set of project operations.
 // For command.Apply: Errored counts projects with apply errors. NoChanges is a
 // subset of Success (projects that were already up to date count as successful).
-// NoChanges is ignored for all other commands.
+// NoChanges is ignored for all other commands. NoOwnedWorkInstance selects an
+// ownership-specific description for a successful empty result.
 type ProjectCounts struct {
-	Success   int
-	Total     int
-	Errored   int
-	NoChanges int
+	Success             int
+	Total               int
+	Errored             int
+	NoChanges           int
+	NoOwnedWorkInstance string
 }
 
 // ProjectStatus is the status of a specific project.

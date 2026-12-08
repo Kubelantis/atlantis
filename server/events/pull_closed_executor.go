@@ -65,6 +65,9 @@ type PullClosedExecutor struct {
 	// cleanup (see ClosedPullRecorder). Cleanup runs only while the mark is
 	// there: a pull reopened since it was closed keeps its plans and locks.
 	Closed ClosedPullRecorder
+	// InstanceSelector restricts shared locks, statuses, and plans to paths
+	// owned by this installation. The zero value preserves legacy cleanup.
+	InstanceSelector InstanceProjectSelector
 
 	pendingMu sync.Mutex
 	// pending holds pulls closed while a command ran, by working-dir key.
@@ -236,14 +239,48 @@ func (p *PullClosedExecutor) CleanUpPull(logger logging.SimpleLogging, repo mode
 		logger.Err("retrieving pull status: %s", err)
 	}
 
+	var ownedLocks []models.ProjectLock
+	if p.InstanceSelector.Scope != nil {
+		allLocks, listErr := p.Locker.List()
+		if listErr != nil {
+			return fmt.Errorf("listing locks for instance cleanup: %w", listErr)
+		}
+		keys := make([]string, 0, len(allLocks))
+		for key := range allLocks {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			lock := allLocks[key]
+			if lock.Pull.SameAs(pull) && p.InstanceSelector.AuthorizeDir(lock.Project.Path) == nil {
+				ownedLocks = append(ownedLocks, lock)
+			}
+		}
+		if pullStatus != nil {
+			for i := range pullStatus.Projects {
+				project := &pullStatus.Projects[i]
+				if p.InstanceSelector.AuthorizeDir(project.RepoRelDir) != nil {
+					continue
+				}
+				if err := p.Database.UpdateProjectStatus(pull, project.Workspace, project.RepoRelDir, project.ProjectName, models.DiscardedPlanStatus); err != nil && !errors.Is(err, db.ErrProjectNotFound) {
+					return fmt.Errorf("discarding closed-pull plan for dir %q workspace %q: %w", project.RepoRelDir, project.Workspace, err)
+				}
+				project.Status = models.DiscardedPlanStatus
+			}
+		}
+	}
+
 	if err := stillOwned("deleting job logs"); err != nil {
 		return err
 	}
 	if pj, ok := p.LogStreamResourceCleaner.(PullJobsCleaner); ok {
 		// One pass over every job of the pull, persisted logs included.
 		pj.CleanUpPullJobs(pull.BaseRepo, pull.Num)
-	} else if pullStatus != nil {
+	} else if p.LogStreamResourceCleaner != nil && pullStatus != nil {
 		for _, project := range pullStatus.Projects {
+			if p.InstanceSelector.AuthorizeDir(project.RepoRelDir) != nil {
+				continue
+			}
 			jobContext := jobs.PullInfo{
 				PullNum:      pull.Num,
 				Repo:         pull.BaseRepo.Name,
@@ -281,12 +318,46 @@ func (p *PullClosedExecutor) CleanUpPull(logger logging.SimpleLogging, repo mode
 
 	// Always attempt external plan cleanup even if workspace deletion failed,
 	// so S3 objects are not orphaned when local delete errors.
-	if p.PlanStore != nil {
+	if p.PlanStore != nil && p.InstanceSelector.Scope == nil {
 		if err := p.PlanStore.DeleteForPull(repo, pull.Num, fence); err != nil {
 			if errors.Is(err, ErrPullLockLostCleanup) {
 				return errors.Join(fmt.Errorf("stopped deleting plans: %w", err), workspaceErr)
 			}
 			logger.Err("failed to delete plans from the plan store; they stay in the bucket: %s", err)
+		}
+	} else if p.PlanStore != nil {
+		type projectKey struct{ workspace, path, name string }
+		projects := make(map[projectKey]struct{})
+		if pullStatus != nil {
+			for _, project := range pullStatus.Projects {
+				if p.InstanceSelector.AuthorizeDir(project.RepoRelDir) == nil {
+					projects[projectKey{project.Workspace, project.RepoRelDir, project.ProjectName}] = struct{}{}
+				}
+			}
+		}
+		for _, lock := range ownedLocks {
+			projects[projectKey{lock.Workspace, lock.Project.Path, lock.Project.ProjectName}] = struct{}{}
+		}
+		keys := make([]projectKey, 0, len(projects))
+		for key := range projects {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].path != keys[j].path {
+				return keys[i].path < keys[j].path
+			}
+			if keys[i].workspace != keys[j].workspace {
+				return keys[i].workspace < keys[j].workspace
+			}
+			return keys[i].name < keys[j].name
+		})
+		for _, key := range keys {
+			if err := p.PlanStore.DeletePlanForProject(repo, pull.Num, key.workspace, key.path, key.name, fence); err != nil {
+				if errors.Is(err, ErrPullLockLostCleanup) {
+					return errors.Join(fmt.Errorf("stopped deleting plans: %w", err), workspaceErr)
+				}
+				logger.Err("failed to delete plan for dir %q workspace %q: %s", key.path, key.workspace, err)
+			}
 		}
 	}
 
@@ -300,17 +371,42 @@ func (p *PullClosedExecutor) CleanUpPull(logger logging.SimpleLogging, repo mode
 	if err := stillOwned("releasing locks"); err != nil {
 		return err
 	}
-	locks, err := p.Locker.UnlockByPull(repo, pull.Num)
-	if err != nil {
-		return fmt.Errorf("cleaning up locks: %w", err)
+	var locks []models.ProjectLock
+	if p.InstanceSelector.Scope == nil {
+		locks, err = p.Locker.UnlockByPull(repo, pull.Num)
+		if err != nil {
+			return fmt.Errorf("cleaning up locks: %w", err)
+		}
+	} else {
+		for _, lock := range ownedLocks {
+			released, unlockErr := p.Locker.UnlockExact(lock)
+			if unlockErr != nil {
+				return fmt.Errorf("cleaning up lock for dir %q workspace %q: %w", lock.Project.Path, lock.Workspace, unlockErr)
+			}
+			if released != nil {
+				locks = append(locks, *released)
+			}
+		}
 	}
 
 	// Delete pull from DB.
 	if err := stillOwned("deleting the pull status"); err != nil {
 		return err
 	}
-	if err := p.Database.DeletePullStatus(pull); err != nil {
-		logger.Err("deleting pull from db: %s", err)
+	deletePullStatus := p.InstanceSelector.Scope == nil
+	if pullStatus != nil && p.InstanceSelector.Scope != nil {
+		deletePullStatus = true
+		for _, project := range pullStatus.Projects {
+			if project.Status != models.DiscardedPlanStatus {
+				deletePullStatus = false
+				break
+			}
+		}
+	}
+	if deletePullStatus {
+		if err := p.Database.DeletePullStatus(pull); err != nil {
+			logger.Err("deleting pull from db: %s", err)
+		}
 	}
 
 	// Clear any operations to avoid unbounded growth.

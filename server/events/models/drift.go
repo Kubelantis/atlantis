@@ -374,6 +374,8 @@ type DriftDetectionPath struct {
 
 // DriftDetectionRequest is the API request for POST /api/drift/detect.
 type DriftDetectionRequest struct {
+	// Instance optionally asserts the selected Atlantis instance name.
+	Instance string `json:"instance,omitempty"`
 	// Repository is the full repository name (owner/repo). Required.
 	Repository string `json:"repository"`
 	// Ref is the git reference (branch/tag/commit) to check for drift. Required.

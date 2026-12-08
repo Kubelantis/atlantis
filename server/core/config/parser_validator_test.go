@@ -33,6 +33,15 @@ func TestHasRepoCfg_DirDoesNotExist(t *testing.T) {
 	Equals(t, false, exists)
 }
 
+func TestParseGlobalCfgReadsInstanceName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repos.yaml")
+	Ok(t, os.WriteFile(path, []byte("instance: prod\nrepos:\n- id: /.*/\n"), 0o600))
+
+	cfg, err := (&config.ParserValidator{}).ParseGlobalCfg(path, valid.NewGlobalCfgFromArgs(valid.GlobalCfgArgs{}))
+	Ok(t, err)
+	Equals(t, "prod", cfg.Instance)
+}
+
 func TestHasRepoCfg_FileDoesNotExist(t *testing.T) {
 	tmpDir := t.TempDir()
 	r := config.ParserValidator{}

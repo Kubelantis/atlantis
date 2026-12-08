@@ -99,6 +99,26 @@ func (r *recordingRemediationExecutor) ExecuteApply(_, _, _, projectName, path, 
 	return "apply", nil
 }
 
+func TestRemediationFiltersCachedProjectsByConfiguredPathOwner(t *testing.T) {
+	storage := staticRemediationStorage{drifts: []models.ProjectDrift{
+		{ProjectName: "prod", Path: "envs/prod/app", Workspace: "default", Ref: "main", Drift: models.DriftSummary{HasDrift: true}},
+		{ProjectName: "dev", Path: "envs/dev/app", Workspace: "default", Ref: "main", Drift: models.DriftSummary{HasDrift: true}},
+	}}
+	service := drift.NewInMemoryRemediationService(storage)
+	service.SetPathOwner(func(path string) bool { return strings.HasPrefix(path, "envs/prod/") })
+	executor := &recordingRemediationExecutor{}
+
+	result, err := service.Remediate(models.RemediationRequest{
+		Repository: "org/repo", Ref: "main", Type: "Github", DriftOnly: true,
+	}, executor)
+
+	Ok(t, err)
+	Equals(t, 1, len(executor.planCalls))
+	Equals(t, "envs/prod/app", executor.planCalls[0].path)
+	Equals(t, 1, len(result.Projects))
+	Equals(t, "envs/prod/app", result.Projects[0].Path)
+}
+
 func (r *recordingRemediationExecutor) ExecuteApplyProjects(_, ref, _ string, projects []models.ProjectDrift) ([]models.ProjectRemediationResult, error) {
 	r.applyProjectRefs = append(r.applyProjectRefs, ref)
 	calls := make([]remediationExecutorCall, 0, len(projects))
