@@ -29,8 +29,7 @@ Federation mode is optional. It's on when the server-side `repos.yaml` names the
 ```yaml
 # installation.yaml: the same file for every instance, changed by reviewed pull requests
 shared_command: atlantis            # optional
-default_instance: default           # optional: owns every directory no other instance owns
-unmanaged_dirs: ['^examples/']      # optional: owned by nobody on purpose
+default_instance: default           # required: owns every directory no other instance owns
 instances:
   aws-prod: { owned_dirs: ['^aws/111111111111/'], bot: atlantis-aws-prod }   # by account
   aws-eu:   { owned_dirs: ['^aws/222222222222/eu-west-1/'], bot: atlantis-aws-eu }   # by account and region
@@ -49,9 +48,9 @@ instances:
 - Every instance mounts the whole file and is told where it is with `--instance-config`. A server with `instance` set but no map refuses to start.
 - An instance's projects are those in its `owned_dirs`, whether discovered from the pull request's changes or listed in `atlantis.yaml`. It ignores all others. `atlantis.yaml` is optional and never decides ownership.
 - An instance is a name and a set of directories. Atlantis attaches no meaning to the name and assumes no order or ranking between instances. The repository only needs directories that separate them.
-- `default_instance` is optional and names one instance in the map. It owns its `owned_dirs` plus every directory that matches no other instance's and isn't in `unmanaged_dirs`. For that instance `owned_dirs` may be left out. An explicit match always wins, so owners never overlap.
+- `default_instance` is required and names one instance in the map. It owns its `owned_dirs`, if it has any, plus every directory that matches no other instance's, so every directory has exactly one owner. An explicit match always wins. GitHub must be able to reach it, so it can't have an `address`.
 - An instance's own command and commit status name are `atlantis-<name>`, unless its entry sets another.
-- An instance refuses to start if its name isn't in the map, if `default_instance` isn't in the map, if two instances share a bot, command or status name, or if any `owned_dirs` overlap each other or `unmanaged_dirs`. `atlantis validate-instances` runs the same checks in CI, and the Helm chart runs them when it renders.
+- An instance refuses to start if its name isn't in the map, if `default_instance` is missing, isn't in the map or has an `address`, if two instances share a bot, command or status name, or if any `owned_dirs` overlap. `atlantis validate-instances` runs the same checks in CI, and the Helm chart runs them when it renders.
 - Each instance has its own locks, plan store and log store.
 
 ### Identity: one GitHub App per instance
@@ -76,7 +75,7 @@ With `shared_command` set, every instance answers to it as well as to its own na
 - **Applying everything at once.** As on a single Atlantis, `atlantis apply` applies everything that is ready, in every instance. An operator who doesn't want that for an instance sets the existing `--disable-apply-all` on it; it then needs `-d` or `-p`.
 - **No order between instances.** Instances apply independently and at the same time. `execution_order_group` and `depends_on` work within one instance, as today, but not across instances. Dependencies that cross instances are handled in the Terraform code.
 - **Approval and code owners stay with GitHub.** GitHub decides who must review, including code owners, and Atlantis relies on its answer through `approved` and `mergeable`. Atlantis adds no approver list, doesn't read `CODEOWNERS`, and doesn't check branch protection or rulesets, which operators manage outside it.
-- **Replies.** An instance with nothing to do for a command posts no comment. Help, unknown commands and targets nobody owns get one reply, from the default instance, or from the instance whose name sorts first if there is no default. `atlantis-<name>` with a target that instance doesn't own is refused by that instance.
+- **Replies.** An instance with nothing to do for a command posts no comment. Help and unknown commands get one reply, from the default instance. `atlantis-<name>` with a target that instance doesn't own is refused by that instance.
 - **Instances don't take commands from each other.** An instance ignores commands in comments written by the app of any instance in the map, its own included. Today Atlantis accepts a command from any commenter unless `--gh-team-allowlist` is set, so a compromised instance could otherwise comment `atlantis apply` and have the others run it.
 - An empty mention (`@`) and the `run` alias aren't accepted in federation mode, and no `executable_name` may equal `shared_command`.
 
@@ -85,20 +84,13 @@ With `shared_command` set, every instance answers to it as well as to its own na
 Four things work on a single Atlantis because it sees the whole pull request. Instances get the same result from GitHub:
 
 - **Statuses.** An instance that owns nothing affected sets its plan, policy check and apply statuses to success, with a message saying so. Required checks can then complete.
-- **Directories nobody owns.** A single Atlantis plans any Terraform project a pull request changes. With `default_instance` set, the default instance plans projects that no other instance owns. Without it, every instance would report success and the change could merge unplanned. A separate commit status, `atlantis/ownership`, prevents that:
-  - One instance sets it on the head commit of every pull request: the default instance, or the instance whose name sorts first if there is no default.
-  - It fails if the pull request changes a Terraform project that no instance owns, and that instance comments with the directories. Otherwise it succeeds, so with a default instance it always does.
-  - It is worked out again on each pull request event and each `plan` comment without a target. Other plan and apply commands never change it, so a successful plan elsewhere can't hide the failure.
-  - Projects are found with Atlantis's standard discovery rules, so files that aren't in a project and shared `modules/` directories don't count. The `autodiscover` settings of the instance that sets the status, including `ignore_paths`, aren't used: they belong to one instance and could hide a directory from everyone.
-  - Directories that are meant to have no owner are listed in the map as `unmanaged_dirs`, so the exception is reviewed like any other ownership change. No instance plans them, the default included.
-  - In GitHub's required checks, operators select the app of the instance that sets the status as its expected source, so nobody else can satisfy it.
-  - No instance may use `atlantis` as its commit status name.
-- **Automerge.** A single Atlantis merges when every project is applied, but an instance sees only its own. After an apply, an instance publishes its own statuses first and then merges only if, on the head commit, `atlantis/ownership` and the plan, policy check and apply statuses of every instance in the map are successful.
-  - A status counts only if the right app set it: each instance's own `bot` for its statuses, and the instance responsible for `atlantis/ownership` for that one. A status from anyone else, or a missing one, counts as not done. Automerge therefore needs the settings that silence statuses to be off, and an instance without policy checks reports them as successful.
+- **Directories nobody listed.** A single Atlantis plans any Terraform project a pull request changes. Here the default instance plans those that no other instance lists, so none can merge unnoticed. Directories that shouldn't be planned go in its existing `autodiscover.ignore_paths`.
+- **Automerge.** A single Atlantis merges when every project is applied, but an instance sees only its own. After an apply, an instance publishes its own statuses first and then merges only if, on the head commit, the plan, policy check and apply statuses of every instance in the map are successful.
+  - A status counts only if the right app set it: the `bot` of the instance it belongs to. A status from anyone else, or a missing one, counts as not done. Automerge therefore needs the settings that silence statuses to be off, and an instance without policy checks reports them as successful.
   - On GitHub, Atlantis today leaves an old successful apply status in place when a new plan is waiting or has failed. In federation mode an instance sets it to pending whenever any of its projects isn't applied.
   - Because each instance publishes before it checks, at least one of two that finish together sees that all are done. If both try to merge, the second finds the pull request already merged.
-- **`mergeable`.** Instances whose apply checks are required on GitHub would wait for each other forever. So an instance ignores the other instances' apply checks, as it already ignores its own, and nothing else: another instance's failed or pending plan or policy check still blocks, as it would on a single Atlantis, and so does `atlantis/ownership`.
-  - The names come from the map. `--ignore-vcs-status-names` isn't used for this, because it ignores all of a server's checks, including failed plans. An instance refuses to start if that flag names an instance in the map or `atlantis`.
+- **`mergeable`.** Instances whose apply checks are required on GitHub would wait for each other forever. So an instance ignores the other instances' apply checks, as it already ignores its own, and nothing else: another instance's failed or pending plan or policy check still blocks, as it would on a single Atlantis.
+  - The names come from the map. `--ignore-vcs-status-names` isn't used for this, because it ignores all of a server's checks, including failed plans. An instance refuses to start if that flag names an instance in the map.
   - As today, this takes effect only with `--gh-allow-mergeable-bypass-apply`, and matters only when those checks are required on GitHub.
 
 ### Example: a stricter instance
@@ -133,14 +125,14 @@ Forwarding is needed only for instances GitHub can't reach. Those have an `addre
 - A real comment could also be held back and delivered after the pull request has changed. The recipient refuses a comment that is more than a few minutes old, or that was made before the current head commit reached the pull request. It uses GitHub's times for both, not the date in the commit, which its author can set.
 - A forwarded event without a comment can only plan, or clean up after a closed pull request.
 - Several instances may forward the same event. The recipient handles each comment once, and each pull request action for a commit once within a short window. Its replicas share that record.
-- Forwarding is retried. If it still fails, the sender logs it, and the first instance by name without an `address` comments that the private instance couldn't be reached.
+- Forwarding is retried. If it still fails, the sender logs it, and the default instance comments that the private instance couldn't be reached.
 
 ### Order of work
 
 1. The installation map, its checks and `validate-instances`.
 2. GitHub App identity at startup.
 3. Ownership of projects, locks and pull request cleanup.
-4. Statuses, `atlantis/ownership`, automerge and `mergeable` across instances.
+4. Statuses, automerge and `mergeable` across instances.
 5. Clone skipping.
 6. The shared command. Operators turn it on only after the old shared server is retired, because that server answers to `atlantis` too.
 7. The Helm chart and setup guide.
@@ -156,33 +148,33 @@ A Kubernetes operator to manage instances, certificates and map rollout is later
 - **Bot accounts and access tokens, or other VCSs.** Tokens are long-lived and tied to an account rather than to one installation. Other VCSs have no equivalent of a GitHub App, with its own webhook, key and short-lived tokens.
 - **Special rules for federation mode**, such as refusing `atlantis apply` when several instances are affected, ordering applies between instances, or checking approval before hooks. They make commands behave differently from a single Atlantis, and `--disable-apply-all` already covers the first. Terraform code can express dependencies.
 - **Per-instance commands only (ADR 0012).** Safe, but engineers have to know the instances and repeat commands.
+- **An optional default instance, with a check that fails for unlisted directories.** It would be a separate status that one instance reports for all, with its own rules for who sets it and what it ignores. Giving every directory an owner is simpler.
 - **Ownership in `atlantis.yaml`.** Atlantis reads that file from the open pull request, so a change would take effect before anyone approved it: a pull request could move a project to another instance, or hide it from its owner.
 - **Forward every event through one instance's webhook.** The others would then depend on that instance, although GitHub can reach them directly.
 
 ## Consequences
 
 - Code planned by one instance never has another instance's credentials, and an open pull request can't change which instance owns a directory. An instance's own plans still run pull request code with its credentials, after its plan requirements pass.
-- A new service in an owned directory is picked up without configuration. Without a default instance, a Terraform project in no instance's `owned_dirs` fails `atlantis/ownership` until its directory is added to the map, under an instance or `unmanaged_dirs`, and that is rolled out. Operators should make this check required on GitHub; otherwise the failure is visible but doesn't stop a merge. After the rollout, a new commit or an `atlantis plan` comment runs it again.
-- With a default instance, a pull request can add a directory anywhere outside the other instances' and have it planned with the default instance's credentials. Give the default the least privileged credentials and `plan_requirements: [approved]`. A directory left out of the map by mistake also goes to the default instead of failing.
+- A new service in an owned directory is picked up without configuration.
+- A pull request can add a directory that no instance lists and have it planned with the default instance's credentials. Give the default the least privileged credentials and `plan_requirements: [approved]`. A directory left out of the map by mistake also goes to the default, where its plan should fail for lack of access.
 - Engineers use Atlantis as they do today. They don't need to know how many instances there are.
 - One `atlantis apply` can change several accounts or clouds, as on a single Atlantis. Each instance relies on its own apply requirements and, if wanted, `--disable-apply-all`.
 - If one instance's apply fails, the others still apply. Projects that must be applied in order belong in the same instance, or have the dependency handled in Terraform code.
 - As today, a pull request is planned when it's opened or updated. If an instance requires approval to plan, it reports the unmet requirement, and someone comments `atlantis plan` after approval.
 - As today, pre-workflow hooks run in a clone of the pull request before requirements are checked. On an instance with sensitive credentials, hooks must not run code from the pull request.
-- An instance that is down affects only its own projects, which wait for it: no other instance has its cloud role. Automerge waits too, and if it is the instance that sets `atlantis/ownership`, new pull requests wait for that check. High availability comes from replicas of the same instance behind its own domain.
+- An instance that is down affects only its own projects, which wait for it: no other instance has its cloud role. Automerge waits too. High availability comes from replicas of the same instance behind its own domain.
 - GitHub doesn't redeliver failed webhooks by itself. Recovering events missed while an instance was down is separate work, for example by asking GitHub to redeliver them at startup.
 - Clone skipping doesn't see projects that exist only in an `atlantis.yaml` generated by a pre-workflow hook.
 - Project names come from the pull request's `atlantis.yaml`, so a pull request can change which instance `-p` reaches. The directory still decides ownership, and the owner's approval requirements still apply.
-- Instances need the same map. To move a directory between instances, release its locks and plans, remove it from the old owner's `owned_dirs`, roll that out everywhere, and then add it to the new owner. Without a default instance, nobody owns it in between, so nothing runs twice, and pull requests that change it fail `atlantis/ownership`. With a default instance, the old owner and the default can both act on it while the map rolls out, so don't plan or apply it until the move is finished.
+- Instances need the same map. While a change to it rolls out, two instances may both act on a directory that is changing owner. Release that directory's locks and plans first, and don't plan or apply it until the rollout is finished.
 - A compromised instance can't command the others, but it still has its own app's GitHub permissions, which include pushing commits and setting statuses. Protect the other instances' directories with required code owner review, dismiss approvals when new commits arrive, and pin required checks to their apps.
 - If a private instance can't be reached for longer than those few minutes, the command must be commented again.
 - Automation that comments commands needs its own GitHub identity, not an instance's app.
 - Results still arrive as one comment and one set of statuses per instance.
 - Operators manage one GitHub App per instance. Forwarding adds certificates and network access between instances.
 - Bitbucket, GitLab, Gitea and Azure DevOps can't use federation mode.
-- Without a default instance, adding or removing an instance can change whose name sorts first, and so which app sets `atlantis/ownership`. If GitHub's required check is pinned to the old app, pull requests stay blocked until operators update it.
 - Don't use `mergeable` as a plan requirement when plan checks are required on GitHub: the plan would wait for its own check and never start.
-- It works on every GitHub plan. Enforcing reviews and required checks, including `atlantis/ownership`, is left to GitHub; on private repositories that needs GitHub Pro for a personal account, or Team or higher for an organization. Atlantis adds nothing to replace it.
+- It works on every GitHub plan. Enforcing reviews and required checks is left to GitHub; on private repositories that needs GitHub Pro for a personal account, or Team or higher for an organization. Atlantis adds nothing to replace it.
 - Existing deployments don't change unless they set `instance`.
 - Open:
   - API requests must follow the same ownership and approval rules. Until they do, keep the API off in federation mode. They aren't forwarded.
