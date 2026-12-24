@@ -6,7 +6,7 @@ Date: 2026-12-23
 
 Proposed
 
-This ADR stands alone. It covers the same problem as [ADR 0012](0012-per-instance-commands-with-path-owned-autodiscovery.md), so only one of them should be accepted. If this one is, it supersedes 0012.
+Supersedes [ADR 0012](0012-per-instance-commands-with-path-owned-autodiscovery.md). This ADR stands alone and can be read without it.
 
 ## Context
 
