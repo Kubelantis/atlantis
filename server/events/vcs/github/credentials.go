@@ -5,12 +5,14 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
 	"github.com/google/go-github/v88/github"
@@ -93,6 +95,30 @@ func (c *UserCredentials) GetUser() (string, error) {
 	return c.User, nil
 }
 
+// LoginFromToken asks the GitHub at hostname which user the token belongs to.
+// Unlike GetUser, it doesn't rely on the configured User.
+func (c *UserCredentials) LoginFromToken(ctx context.Context, hostname string) (string, error) {
+	httpClient, err := c.Client()
+	if err != nil {
+		return "", err
+	}
+	apiURL := resolveGithubAPIURL(hostname).String()
+	client, err := github.NewClient(github.WithHTTPClient(httpClient), github.WithURLs(&apiURL, nil))
+	if err != nil {
+		return "", fmt.Errorf("creating github client: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityTimeout)
+	defer cancel()
+	user, _, err := client.Users.Get(ctx, "")
+	if err != nil {
+		return "", fmt.Errorf("getting the user of the token: %w", err)
+	}
+	if user.GetLogin() == "" {
+		return "", errors.New("getting the user of the token: GitHub returned no login")
+	}
+	return user.GetLogin(), nil
+}
+
 // GetToken returns the user token.
 func (c *UserCredentials) GetToken() (string, error) {
 	if c.TokenFile != "" {
@@ -171,6 +197,29 @@ func (c *AppCredentials) GetUser() (string, error) {
 	// Currently there is no way to get the bot's login info, so this is a
 	// hack until Github exposes that.
 	return fmt.Sprintf("%s[bot]", app.GetSlug()), nil
+}
+
+// identityTimeout bounds the startup lookups in SlugFromKey and
+// LoginFromToken.
+const identityTimeout = 30 * time.Second
+
+// SlugFromKey asks GitHub which app the private key belongs to. Unlike
+// GetUser, it doesn't rely on the configured AppSlug.
+func (c *AppCredentials) SlugFromKey(ctx context.Context) (string, error) {
+	client, err := c.newJWTClient()
+	if err != nil {
+		return "", fmt.Errorf("initializing JWT client: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityTimeout)
+	defer cancel()
+	app, _, err := client.Apps.Get(ctx, "")
+	if err != nil {
+		return "", fmt.Errorf("getting app details: %w", err)
+	}
+	if app.GetSlug() == "" {
+		return "", errors.New("getting app details: GitHub returned no app slug")
+	}
+	return app.GetSlug(), nil
 }
 
 // newJWTClient returns a GitHub client authenticated with the app's JWT

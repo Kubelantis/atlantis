@@ -57,6 +57,10 @@ func (v *StateCommandRunner) runRm(ctx *command.Context, cmd *CommentCommand) co
 	}
 	if err != nil {
 		ctx.Log.Warn("Error %s", err)
+	} else if len(projectCmds) == 0 && cmd.IsShared() {
+		ctx.Log.Info("determined there was no project to run state rm in")
+		ctx.CommandSkipped = true
+		return command.Result{}
 	}
 	return runProjectCmds(projectCmds, v.prjCmdRunner.StateRm)
 }

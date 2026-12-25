@@ -252,6 +252,17 @@ type PullRequestOptions struct {
 	// MergeMethod specifies the merge method for the VCS
 	// Implemented only for Github
 	MergeMethod string
+	// HeadCommit, if set, makes the merge fail unless it's still the head of
+	// the pull request.
+	// Implemented only for Github
+	HeadCommit string
+}
+
+// ReportedStatus is a commit status as read back from the VCS host.
+type ReportedStatus struct {
+	Success bool
+	// Creator is the login of whoever set the status.
+	Creator string
 }
 
 type PullRequestState int

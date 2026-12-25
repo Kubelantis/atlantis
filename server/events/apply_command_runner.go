@@ -81,6 +81,17 @@ type ApplyCommandRunner struct {
 	// are found
 	silenceVCSStatusNoProjects bool
 	SilencePRComments          []string
+	// FederationMode is true if other instances rely on this server's
+	// statuses to know when the pull request can be merged.
+	FederationMode bool
+}
+
+// hasUnappliedProjects returns true if a project of the pull request still has
+// something to apply.
+func hasUnappliedProjects(pullStatus *models.PullStatus) bool {
+	return pullStatus != nil && slices.ContainsFunc(pullStatus.Projects, func(project models.ProjectStatus) bool {
+		return project.Status != models.AppliedPlanStatus && project.Status != models.PlannedNoChangesPlanStatus
+	})
 }
 
 func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
@@ -113,6 +124,9 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 
 	if locked {
 		ctx.Log.Info("ignoring apply command since apply disabled globally")
+		if cmd.IsShared() && !hasUnappliedProjects(ctx.PullStatus) {
+			return
+		}
 		if err := a.vcsClient.CreateComment(ctx.Log, baseRepo, pull.Num, applyDisabledComment, command.Apply.String()); err != nil {
 			ctx.Log.Err("unable to comment on pull request: %s", err)
 		}
@@ -122,6 +136,9 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 
 	if a.DisableApplyAll && !cmd.IsForSpecificProject() {
 		ctx.Log.Info("ignoring apply command without flags since apply all is disabled")
+		if cmd.IsShared() && !hasUnappliedProjects(ctx.PullStatus) {
+			return
+		}
 		if err := a.vcsClient.CreateComment(ctx.Log, baseRepo, pull.Num, applyAllDisabledComment, command.Apply.String()); err != nil {
 			ctx.Log.Err("unable to comment on pull request: %s", err)
 		}
@@ -150,6 +167,11 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 			ctx.Log.Warn("unable to update commit status: %s", statusErr)
 		}
 		a.pullUpdater.updatePull(ctx, cmd, command.Result{Error: fmt.Errorf("fetching current plan status: %w", err)})
+		return
+	}
+	if cmd.IsShared() && ctx.PullStatus == nil {
+		// The command is for the instances that planned something.
+		ctx.Log.Info("ignoring shared apply command because this instance hasn't planned the pull request")
 		return
 	}
 	livePull, err := a.refreshLivePullIdentity(ctx)
@@ -196,8 +218,11 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 		return
 	}
 
-	// If there are no projects to apply, don't respond to the PR and ignore
-	if len(projectCmds) == 0 && a.SilenceNoProjects {
+	// If there are no projects to apply, don't respond to the PR and ignore.
+	// In federation mode go on without responding: the statuses must reflect
+	// the recorded projects, and this may be the last instance to finish.
+	respond := len(projectCmds) > 0 || (!a.SilenceNoProjects && !cmd.IsShared())
+	if !respond && !a.FederationMode {
 		ctx.Log.Info("determined there was no project to run plan in")
 		if !a.silenceVCSStatusNoProjects {
 			currentPull := applyPullWithLiveIdentity(pull, livePull)
@@ -255,10 +280,12 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	livePull = finalLivePull
 	ctx.CommandHasErrors = result.HasErrors()
 
-	a.pullUpdater.updatePull(
-		ctx,
-		cmd,
-		result)
+	if respond {
+		a.pullUpdater.updatePull(
+			ctx,
+			cmd,
+			result)
+	}
 
 	pullStatus, err := a.dbUpdater.updateDB(ctx, pull, result.ProjectResults)
 	if err != nil {

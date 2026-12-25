@@ -42,11 +42,20 @@ type ApprovePoliciesCommandRunner struct {
 	SilenceNoProjects          bool
 	silenceVCSStatusNoProjects bool
 	vcsClient                  vcs.Client
+	// FederationMode is true if other instances rely on this server's
+	// statuses to know when the pull request can be merged.
+	FederationMode bool
 }
 
 func (a *ApprovePoliciesCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	baseRepo := ctx.Pull.BaseRepo
 	pull := ctx.Pull
+
+	if cmd.IsShared() && ctx.PullStatus == nil {
+		// The command is for the instances that planned something.
+		ctx.Log.Info("ignoring shared approve_policies command because this instance hasn't planned the pull request")
+		return
+	}
 
 	projectCmds, err := a.prjCmdBuilder.BuildApprovePoliciesCommands(ctx, cmd)
 	if MarkCommandSkippedIfIgnoredTargetedDir(ctx, cmd.CommandName(), err) {
@@ -64,7 +73,10 @@ func (a *ApprovePoliciesCommandRunner) Run(ctx *command.Context, cmd *CommentCom
 		ctx.Log.Warn("unable to update commit status: %s", err)
 	}
 
-	if len(projectCmds) == 0 && a.SilenceNoProjects {
+	// In federation mode go on without responding, because the status must
+	// reflect the recorded projects.
+	respond := len(projectCmds) > 0 || (!a.SilenceNoProjects && !cmd.IsShared())
+	if !respond && !a.FederationMode {
 		ctx.Log.Info("determined there was no project to run approve_policies in")
 		if !a.silenceVCSStatusNoProjects {
 			// If there were no projects modified, we set successful commit statuses
@@ -80,11 +92,13 @@ func (a *ApprovePoliciesCommandRunner) Run(ctx *command.Context, cmd *CommentCom
 
 	result := runProjectCmds(projectCmds, a.prjCmdRunner.ApprovePolicies)
 
-	a.pullUpdater.updatePull(
-		ctx,
-		cmd,
-		result,
-	)
+	if respond {
+		a.pullUpdater.updatePull(
+			ctx,
+			cmd,
+			result,
+		)
+	}
 
 	pullStatus, err := a.dbUpdater.updateDB(ctx, pull, result.ProjectResults)
 	if err != nil {

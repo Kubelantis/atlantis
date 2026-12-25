@@ -506,6 +506,7 @@ Each servers handle different repository config files.
 
 | Key        | Type                                                  | Default   | Required | Description                                                                           |
 |------------|-------------------------------------------------------|-----------|----------|---------------------------------------------------------------------------------------|
+| instance   | string                                                | none      | no       | This server's entry in the [installation map](server-configuration.md#instance-config). Turns on federation mode. |
 | repos      | array[[Repo](#repo)]                                  | see below | no       | List of repos to apply settings to.                                                   |
 | policies   | Policies.                                             | none      | no       | List of policy sets to run and associated metadata                                    |
 | metrics    | Metrics.                                              | none      | no       | Map of metric configuration                                                           |

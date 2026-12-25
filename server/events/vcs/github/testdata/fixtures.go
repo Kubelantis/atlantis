@@ -419,6 +419,9 @@ func validateToken(tokenString string) error {
 	return nil
 }
 
+// UserToken is the token of the user Octouser at GithubAppTestServer.
+const UserToken = "user-token"
+
 func GithubAppTestServer(t *testing.T) (string, error) {
 	counter := 0
 	testServer := httptest.NewTLSServer(
@@ -439,13 +442,29 @@ func GithubAppTestServer(t *testing.T) (string, error) {
 
 				w.Write([]byte(appInstallationJSON)) // nolint: errcheck
 				return
-			case "/api/v3/apps/some-app":
+			case "/api/v3/apps/some-app", "/api/v3/apps/octoapp":
 				token := strings.Replace(r.Header.Get("Authorization"), "token ", "", 1)
 
 				// token is taken from appTokenJSON
 				if token != "some-token" {
 					w.WriteHeader(403)
 					w.Write([]byte("Invalid installation token")) // nolint: errcheck
+					return
+				}
+				w.Write([]byte(appJSON)) // nolint: errcheck
+				return
+			case "/api/v3/user":
+				if user, token, ok := r.BasicAuth(); !ok || user == "" || token != UserToken {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.Write([]byte(`{"login": "Octouser"}`)) // nolint: errcheck
+				return
+			case "/api/v3/app":
+				token := strings.Replace(r.Header.Get("Authorization"), "Bearer ", "", 1)
+				if err := validateToken(token); err != nil {
+					w.WriteHeader(403)
+					w.Write([]byte("Invalid token")) // nolint: errcheck
 					return
 				}
 				w.Write([]byte(appJSON)) // nolint: errcheck
@@ -494,7 +513,7 @@ func GithubMultipleAppTestServer(t *testing.T) (string, error) {
 
 				w.Write([]byte(appMultipleInstallationJSON)) // nolint: errcheck
 				return
-			case "/api/v3/apps/some-app":
+			case "/api/v3/apps/some-app", "/api/v3/apps/octoapp":
 				token := strings.Replace(r.Header.Get("Authorization"), "token ", "", 1)
 
 				// token is taken from appTokenJSON

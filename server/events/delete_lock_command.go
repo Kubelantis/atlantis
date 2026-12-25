@@ -41,6 +41,9 @@ type DefaultDeleteLockCommand struct {
 	WorkingDirLocker WorkingDirLocker
 	Database         db.Database
 	PlanStore        planstore.PlanStore
+	// UnappliedStatusUpdater, if set, sets the apply status to pending when a
+	// discarded plan leaves a project unapplied. Used in federation mode.
+	UnappliedStatusUpdater CommitStatusUpdater
 }
 
 // errLockChanged is returned when a lock changes while it is being deleted.
@@ -95,6 +98,8 @@ func (l *DefaultDeleteLockCommand) DeleteLock(logger logging.SimpleLogging, id s
 			return nil, fmt.Errorf("recording the plan as discarded: %w; the lock was kept, try again", err)
 		}
 	}
+
+	l.publishUnapplied(logger, lock.Pull)
 
 	released, err := l.Locker.UnlockExact(*lock)
 	if err != nil {
@@ -181,6 +186,10 @@ func (l *DefaultDeleteLockCommand) DeleteLocksByPull(logger logging.SimpleLoggin
 		}
 	}
 
+	if len(locks) > 0 {
+		l.publishUnapplied(logger, locks[0].Pull)
+	}
+
 	// Every plan is discarded now, so keep going past a failure: the
 	// remaining locks can be released safely.
 	var errs []error
@@ -224,4 +233,17 @@ func (l *DefaultDeleteLockCommand) DeleteLocksByPull(logger logging.SimpleLoggin
 		return numLocks, &PlanStoreCleanupError{Err: errors.Join(storeErrs...)}
 	}
 	return numLocks, nil
+}
+
+// publishUnapplied updates the apply status after plans of pull were discarded.
+func (l *DefaultDeleteLockCommand) publishUnapplied(logger logging.SimpleLogging, pull models.PullRequest) {
+	if l.UnappliedStatusUpdater == nil || l.Database == nil || pull.BaseRepo == (models.Repo{}) {
+		return
+	}
+	pullStatus, err := l.Database.GetPullStatus(pull)
+	if err != nil {
+		logger.Warn("unable to update commit status: getting pull status: %s", err)
+		return
+	}
+	publishUnapplied(logger, l.UnappliedStatusUpdater, pullStatus)
 }

@@ -35,7 +35,7 @@ type UnlockCommandRunner struct {
 	DisableUnlockLabel string
 }
 
-func (u *UnlockCommandRunner) Run(ctx *command.Context, _ *CommentCommand) {
+func (u *UnlockCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	baseRepo := ctx.Pull.BaseRepo
 	pullNum := ctx.Pull.Num
 	disableUnlockLabel := u.DisableUnlockLabel
@@ -78,7 +78,8 @@ func (u *UnlockCommandRunner) Run(ctx *command.Context, _ *CommentCommand) {
 	// if there are no locks to delete, no errors, and SilenceNoProjects is enabled, don't comment
 	if err == nil && numLocks == 0 {
 		ctx.Log.Info("No locks to delete")
-		if u.SilenceNoProjects {
+		// The label stops every instance from unlocking, so one says so.
+		if u.SilenceNoProjects || (cmd.IsShared() && (!hasLabel || !cmd.RepliesForAll())) {
 			return
 		}
 	}

@@ -201,6 +201,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 
 	var supportedVCSHosts []models.VCSHostType
 	var githubClient github.IGithubClient
+	var instanceGate *events.InstanceGate
 	var githubAppEnabled bool
 	var githubConfig github.Config
 	var githubCredentials github.Credentials
@@ -240,6 +241,16 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		}
 	}
 
+	federationScope, err := newFederationScope(userConfig, globalCfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if federationScope != nil {
+		userConfig.VCSStatusName = federationScope.Instance.StatusName
+		userConfig.ExecutableName = federationScope.Instance.Command
+	}
+
 	statsScope, statsReporter, closer, err := metrics.NewScope(globalCfg.Metrics, logger, userConfig.StatsNamespace)
 
 	if err != nil {
@@ -265,7 +276,17 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 				AllowMergeableBypassApply: true,
 			}
 		}
-		supportedVCSHosts = append(supportedVCSHosts, models.Github)
+		if federationScope != nil {
+			githubConfig.OtherInstances = federationScope.OtherStatusNames()
+		}
+		setupOnly := federationSetupOnly(federationScope, userConfig)
+		if setupOnly {
+			// Not nil, which the server rejects as missing.
+			supportedVCSHosts = []models.VCSHostType{}
+			logger.Warn("instance %q has no GitHub App yet, so it ignores all events: create the app at %s/github-app/setup, then set --gh-app-id and its key", federationScope.Instance.Name, strings.TrimSuffix(userConfig.AtlantisURL, "/"))
+		} else {
+			supportedVCSHosts = append(supportedVCSHosts, models.Github)
+		}
 		if userConfig.GithubUser != "" {
 			githubCredentials = &github.UserCredentials{
 				User:      userConfig.GithubUser,
@@ -295,6 +316,11 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			}
 			githubAppEnabled = true
 		}
+		if federationScope != nil && !setupOnly {
+			if err := checkFederationIdentity(federationScope, githubCredentials, userConfig.GithubHostname); err != nil {
+				return nil, err
+			}
+		}
 
 		var err error
 		rawGithubClient, err := github.New(userConfig.GithubHostname, githubCredentials, githubConfig, userConfig.MaxCommentsPerCommand, logger)
@@ -303,6 +329,9 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		}
 
 		githubClient = github.NewInstrumentedGithubClient(rawGithubClient, statsScope, logger)
+		if federationScope != nil {
+			instanceGate = &events.InstanceGate{Client: rawGithubClient, Map: federationScope.Map}
+		}
 	}
 	if userConfig.GitlabUser != "" {
 		supportedVCSHosts = append(supportedVCSHosts, models.Gitlab)
@@ -652,6 +681,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		allowCommands,
 		userConfig.ToBlockedExtraArgs(),
 	)
+	commentParser.Federation = federationScope
 	defaultTfDistribution := distribution
 
 	var defaultTfVersion *version.Version
@@ -756,6 +786,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		planStore,
 		userConfig.SharePlanDir,
 		pullReqStatusFetcher,
+		federationScope,
 	)
 
 	showStepRunner, err := runtime.NewShowStepRunner(terraformClient, defaultTfDistribution, defaultTfVersion)
@@ -847,6 +878,11 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	dbUpdater := &events.DBUpdater{
 		Database: database,
 	}
+	if federationScope != nil {
+		commitStatusUpdater.Instance = federationScope.Instance.Name
+		dbUpdater.UnappliedStatusUpdater = commitStatusUpdater
+		deleteLockCommand.UnappliedStatusUpdater = commitStatusUpdater
+	}
 
 	pullUpdater := &events.PullUpdater{
 		HidePrevPlanComments: userConfig.HidePrevPlanComments,
@@ -858,6 +894,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		VCSClient:             vcsClient,
 		GlobalAutomerge:       userConfig.Automerge,
 		GlobalAutomergeMethod: userConfig.AutomergeMethod,
+		Instances:             instanceGate,
 	}
 
 	projectOutputWrapper := &events.ProjectOutputWrapper{
@@ -904,6 +941,8 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.PendingApplyStatus,
 	)
 
+	planCommandRunner.FederationMode = federationScope != nil
+
 	applyCommandRunner := events.NewApplyCommandRunner(
 		vcsClient,
 		userConfig.DisableApplyAll,
@@ -924,6 +963,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		livePullHeadFetcher,
 		userConfig.DisableAutomergeLabel,
 	)
+	applyCommandRunner.FederationMode = federationScope != nil
 
 	approvePoliciesCommandRunner := events.NewApprovePoliciesCommandRunner(
 		commitStatusUpdater,
@@ -935,6 +975,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.SilenceVCSStatusNoPlans,
 		vcsClient,
 	)
+	approvePoliciesCommandRunner.FederationMode = federationScope != nil
 
 	unlockCommandRunner := events.NewUnlockCommandRunner(
 		deleteLockCommand,
@@ -973,6 +1014,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		pullUpdater,
 		userConfig.SilenceNoProjects,
 	)
+	cancelCommandRunner.WorkingDirLocker = workingDirLocker
 
 	commentCommandRunnerByCmd := map[command.Name]events.CommentCommandRunner{
 		command.Plan:            planCommandRunner,
@@ -1140,6 +1182,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		ClosedPulls:                     closedPulls,
 		Parser:                          eventParser,
 		CommentParser:                   commentParser,
+		Federation:                      federationScope,
 		Logger:                          logger,
 		Scope:                           statsScope,
 		ApplyDisabled:                   disableApply,
@@ -1165,6 +1208,10 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		GithubSetupComplete: githubAppEnabled,
 		GithubHostname:      userConfig.GithubHostname,
 		GithubOrg:           userConfig.GithubOrg,
+	}
+	if federationScope != nil && federationScope.Instance.Bot != "" {
+		// The app's slug, which GitHub makes from its name, must be the bot.
+		githubAppController.AppName = federationScope.Instance.Bot
 	}
 
 	server := &Server{

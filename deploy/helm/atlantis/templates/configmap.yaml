@@ -1,3 +1,4 @@
+{{- include "atlantis.validateFederation" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,6 +7,9 @@ metadata:
 data:
   repos.yaml: |
     {{- .Values.repoConfig | nindent 4 }}
+    {{- with .Values.federation.instance }}
+    instance: {{ . | quote }}
+    {{- end }}
     {{- if include "atlantis.externalStoresEnabled" . }}
     external_stores:
       {{- if .Values.externalStores.planStore.enabled }}
@@ -17,3 +21,7 @@ data:
         {{- include "atlantis.s3store" .Values.externalStores.logStore | nindent 8 }}
       {{- end }}
     {{- end }}
+{{- if .Values.federation.instance }}
+  installation.yaml: |
+    {{- .Values.federation.installationMap | nindent 4 }}
+{{- end }}

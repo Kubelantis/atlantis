@@ -68,6 +68,7 @@ jobs:
             "default:--set vcsSecretName=atlantis-vcs"
             "all:--set vcsSecretName=atlantis-vcs --set autoscaling.enabled=true --set ingress.enabled=true --set networkPolicy.enabled=true --set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true"
             "no-persistence:--set vcsSecretName=atlantis-vcs --set persistence.enabled=false"
+            "federation:--set vcsSecretName=atlantis-vcs --set federation.instance=gcp --set-file federation.installationMap=deploy/helm/tests/installation.yaml"
           )
           for v in "${variants[@]}"; do
             name="${v%%:*}"
@@ -79,6 +80,9 @@ jobs:
             helm template atlantis "$CHART" --include-crds $args > "$RUNNER_TEMP/rendered/$name.yaml"
             echo "::endgroup::"
           done
+
+      - name: Test federation mode
+        run: deploy/helm/tests/federation-test.sh
 
       - name: Validate manifests
         run: |

@@ -63,7 +63,7 @@ func (v *ImportCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 		ctx.Log.Warn("Error %s", err)
 	}
 
-	if len(projectCmds) == 0 && v.SilenceNoProjects {
+	if len(projectCmds) == 0 && (v.SilenceNoProjects || (err == nil && cmd.IsShared())) {
 		ctx.Log.Info("determined there was no project to run import in.")
 		return
 	}

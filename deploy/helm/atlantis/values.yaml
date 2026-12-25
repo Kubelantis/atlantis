@@ -46,6 +46,19 @@ repoConfig: |
     prometheus:
       endpoint: /metrics
 
+# Federation mode: several instances serve one repository, and each acts only on
+# the directories it owns. Install each instance as its own release in its own
+# namespace, with its own GitHub App or token, and plan store location. See
+# runatlantis.io/docs/federation-mode.md.
+federation:
+  # -- This release's entry in the installation map. Turns federation mode on.
+  instance: ""
+  # -- The installation map, the same for every instance. Pass the file with
+  # --set-file federation.installationMap=installation.yaml. A change restarts
+  # the pods. Rendering fails if the map is invalid, but doesn't detect
+  # owned_dirs that overlap: check those with `atlantis validate-instances`.
+  installationMap: ""
+
 # -- Object storage (S3 or S3-compatible) shared by all replicas. Credentials
 # come from the default AWS chain: use workload identity (e.g. IRSA via
 # serviceAccount.annotations) rather than static keys.
