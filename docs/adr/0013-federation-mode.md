@@ -51,18 +51,19 @@ instances:
 - `owned_dirs` are regular expressions matched against a project's directory with a trailing slash, so `^gcp/` covers `gcp` itself as well as `gcp/network`.
 - `default_instance` is required and names one instance in the map. It owns its `owned_dirs`, if it has any, plus every directory that matches no other instance's, so every directory has exactly one owner. An explicit match always wins. GitHub must be able to reach it, so it can't have an `address`.
 - An instance's own command and commit status name are `atlantis-<name>`, unless its entry sets another.
-- An instance refuses to start if its name isn't in the map, if `default_instance` is missing, isn't in the map or has an `address`, if two instances share a bot, command or status name, or if any `owned_dirs` overlap. `atlantis validate-instances` runs the same checks in CI, and the Helm chart runs them when it renders.
+- An instance refuses to start if its name isn't in the map, if `default_instance` is missing, isn't in the map or has an `address`, if two instances share an account, command or status name, or if any `owned_dirs` overlap. `atlantis validate-instances` runs the same checks in CI. The Helm chart runs most of them when it renders, but Helm templates can't detect `owned_dirs` that overlap.
 - Each instance has its own locks, plan store and log store.
 
-### Identity: one GitHub App per instance
+### Identity: one GitHub account per instance
 
-- Each instance has its own GitHub App, private key, webhook and webhook secret, and its own cloud role. It posts its own comments and commit statuses.
-- A server with `instance` set refuses to start with a GitHub token or credentials for another VCS. The one exception is a placeholder `--gh-user` equal to the instance's `bot`, which lets a new instance open its app setup page.
-- At startup the instance calls `GET /app` with its key and refuses to start unless the app is the `bot` in its map entry.
+- Each instance has its own GitHub account, webhook and webhook secret, and its own cloud role. The account is a GitHub App, or a machine user with a token. An app is the recommended choice: its tokens are short-lived, it reaches only the repositories it's installed on, and it has its own webhook. It posts its own comments and commit statuses.
+- The map entry says which one it is: `bot` for an app's slug, or `user` for a username. It has exactly one of them, because a user can have the same name as an app and could otherwise pass for it.
+- A server with `instance` set refuses to start with the other kind of credentials, or with credentials for another VCS. The one exception is a placeholder `--gh-user` equal to the instance's `bot`, which lets a new instance open its app setup page.
+- At startup the instance calls `GET /app` with its key, or `GET /user` with its token, and refuses to start unless the answer is the `bot` or `user` in its map entry.
 
 ### Commands: the same as a single Atlantis
 
-With `shared_command` set, every instance answers to it as well as to its own name. Without it, an instance answers only to `atlantis-<name>` and `@<app slug>`.
+With `shared_command` set, every instance answers to it as well as to its own name. Without it, an instance answers only to `atlantis-<name>` and a mention of its account, `@<app slug>` or `@<user>`.
 
 | Comment | What happens |
 | --- | --- |
@@ -70,14 +71,15 @@ With `shared_command` set, every instance answers to it as well as to its own na
 | `atlantis apply` | Each instance applies its own planned projects that meet its apply requirements |
 | `atlantis plan` or `apply` with `-d <dir>` or `-p <project>` | The instances that own the target act |
 | `atlantis approve_policies`, `unlock`, `cancel` and others | Each instance acts on its own projects, plans and locks |
-| `atlantis-<name> <command>` or `@<app slug> <command>` | Only that instance acts |
+| `atlantis import` with `-d`, `-w` or `-p` | The instance that owns the target acts. Without a target the shared command is refused, because two instances could import the same resource |
+| `atlantis-<name> <command>` or `@<account> <command>` | Only that instance acts |
 
 - **Requirements and policies don't change.** `plan_requirements`, `apply_requirements`, `import_requirements`, policy checks, workflows, hooks and command permissions keep their meaning and settings. Each instance reads them from its own server-side config, so one can be stricter than another.
 - **Applying everything at once.** As on a single Atlantis, `atlantis apply` applies everything that is ready, in every instance. An operator who doesn't want that for an instance sets the existing `--disable-apply-all` on it; it then needs `-d` or `-p`.
 - **No order between instances.** Instances apply independently and at the same time. `execution_order_group` and `depends_on` work within one instance, as today, but not across instances. Dependencies that cross instances are handled in the Terraform code.
 - **Approval and code owners stay with GitHub.** GitHub decides who must review, including code owners, and Atlantis relies on its answer through `approved` and `mergeable`. Atlantis adds no approver list, doesn't read `CODEOWNERS`, and doesn't check branch protection or rulesets, which operators manage outside it.
 - **Replies.** An instance with nothing to do for a command posts no comment. Help and unknown commands get one reply, from the default instance. If no project in `atlantis.yaml` has the name given with `-p`, the default instance replies with an error, such as `instance not found: no instance owns a project named "vpc-prd"`, and nothing runs. `atlantis-<name>` with a target that instance doesn't own is refused by that instance.
-- **Instances don't take commands from each other.** An instance ignores commands in comments written by the app of any instance in the map, its own included. Today Atlantis accepts a command from any commenter unless `--gh-team-allowlist` is set, so a compromised instance could otherwise comment `atlantis apply` and have the others run it.
+- **Instances don't take commands from each other.** An instance ignores commands in comments written by the account of any instance in the map, its own included. Today Atlantis accepts a command from any commenter unless `--gh-team-allowlist` is set, so a compromised instance could otherwise comment `atlantis apply` and have the others run it.
 - An empty mention (`@`) and the `run` alias aren't accepted in federation mode, and no `executable_name` may equal `shared_command`.
 
 ### What must change to keep behavior the same
@@ -87,7 +89,7 @@ Four things work on a single Atlantis because it sees the whole pull request. In
 - **Statuses.** An instance that owns nothing affected sets its plan, policy check and apply statuses to success, with a message saying so. Required checks can then complete.
 - **Directories nobody listed.** A single Atlantis plans any Terraform project a pull request changes. Here the default instance plans those that no other instance lists, so none can merge unnoticed. Directories that shouldn't be planned go in its existing `autodiscover.ignore_paths`.
 - **Automerge.** A single Atlantis merges when every project is applied, but an instance sees only its own. After an apply, an instance publishes its own statuses first and then merges only if, on the head commit, the plan, policy check and apply statuses of every instance in the map are successful.
-  - A status counts only if the right app set it: the `bot` of the instance it belongs to. A status from anyone else, or a missing one, counts as not done. Automerge therefore needs the settings that silence statuses to be off, and an instance without policy checks reports them as successful.
+  - A status counts only if the right account set it: the `bot` or `user` of the instance it belongs to. A status from anyone else, or a missing one, counts as not done. Automerge therefore needs the settings that silence statuses to be off, and an instance without policy checks reports them as successful.
   - On GitHub, Atlantis today leaves an old successful apply status in place when a new plan is waiting or has failed. In federation mode an instance sets it to pending whenever any of its projects isn't applied.
   - Because each instance publishes before it checks, at least one of two that finish together sees that all are done. If both try to merge, the second finds the pull request already merged.
 - **`mergeable`.** Instances whose apply checks are required on GitHub would wait for each other forever. So an instance ignores the other instances' apply checks, as it already ignores its own, and nothing else: another instance's failed or pending plan or policy check still blocks, as it would on a single Atlantis.
@@ -118,11 +120,11 @@ For pull request events and `plan` comments without a target, an instance first 
 
 ### Private instances: optional forwarding
 
-Forwarding is needed only for instances GitHub can't reach. Those have an `address` in the map and their app's webhook turned off.
+Forwarding is needed only for instances GitHub can't reach. Those have an `address` in the map and their webhook turned off.
 
 - An instance that receives an event from GitHub forwards it to the `/federate` endpoint of every instance with an `address`. The recipient decides whether the event concerns it, so it also sets its status on pull requests that don't affect it. Forwarded events are never forwarded again.
 - `/federate` has its own listener and requires mTLS with a client certificate that identifies an instance in the map.
-- mTLS doesn't make an event trustworthy: any compromised instance has a valid certificate. A forwarded event holds only references, namely the repository, pull request, action, commit and comment ID. The recipient reads the rest from GitHub with its own app, and checks the pull request's state and head commit. For a command, it also checks that the comment is on that pull request, is unedited, comes from a user allowed to run it and wasn't written by an instance's app.
+- mTLS doesn't make an event trustworthy: any compromised instance has a valid certificate. A forwarded event holds only references, namely the repository, pull request, action, commit and comment ID. The recipient reads the rest from GitHub with its own account, and checks the pull request's state and head commit. For a command, it also checks that the comment is on that pull request, is unedited, comes from a user allowed to run it and wasn't written by an instance's account.
 - A real comment could also be held back and delivered after the pull request has changed. The recipient refuses a comment that is more than a few minutes old, or that was made before the current head commit reached the pull request. It uses GitHub's times for both, not the date in the commit, which its author can set.
 - A forwarded event without a comment can only plan, or clean up after a closed pull request.
 - Several instances may forward the same event. The recipient handles each comment once, and each pull request action for a commit once within a short window. Its replicas share that record.
@@ -131,7 +133,7 @@ Forwarding is needed only for instances GitHub can't reach. Those have an `addre
 ### Order of work
 
 1. The installation map, its checks and `validate-instances`.
-2. GitHub App identity at startup.
+2. GitHub identity at startup.
 3. Ownership of projects, locks and pull request cleanup.
 4. Statuses, automerge and `mergeable` across instances.
 5. Clone skipping.
@@ -145,8 +147,9 @@ A Kubernetes operator to manage instances, certificates and map rollout is later
 
 - **A central hub that receives webhooks and sends out jobs.** One webhook and one combined comment, but every instance depends on it, and it needs a job protocol and queue.
 - **Read-only federation, as in Prometheus.** A central server collects status from every instance. It gives one view, but doesn't deliver events or share a command. It can be added later.
-- **One GitHub App for every instance.** Instances couldn't be told apart, and one leaked key would cover all of them.
-- **Bot accounts and access tokens, or other VCSs.** Tokens are long-lived and tied to an account rather than to one installation. Other VCSs have no equivalent of a GitHub App, with its own webhook, key and short-lived tokens.
+- **One GitHub account for every instance.** Instances couldn't be told apart, and one leaked key or token would cover all of them.
+- **GitHub Apps only.** Some organizations can't create an app for each instance. Tokens are long-lived and often reach more than one repository, so an app stays the recommended choice, but a machine user also identifies an instance.
+- **Other VCSs.** Each needs its own way to read who set a status, whether a pull request is merged and which checks block it. They can be added when a deployment needs one.
 - **Special rules for federation mode**, such as refusing `atlantis apply` when several instances are affected, ordering applies between instances, or checking approval before hooks. They make commands behave differently from a single Atlantis, and `--disable-apply-all` already covers the first. Terraform code can express dependencies.
 - **Per-instance commands only (ADR 0012).** Safe, but engineers have to know the instances and repeat commands.
 - **An optional default instance, with a check that fails for unlisted directories.** It would be a separate status that one instance reports for all, with its own rules for who sets it and what it ignores. Giving every directory an owner is simpler.
@@ -168,11 +171,11 @@ A Kubernetes operator to manage instances, certificates and map rollout is later
 - Clone skipping doesn't see projects that exist only in an `atlantis.yaml` generated by a pre-workflow hook.
 - Project names come from the pull request's `atlantis.yaml`, so a pull request can change which instance `-p` reaches. The directory still decides ownership, and the owner's approval requirements still apply.
 - Instances need the same map. While a change to it rolls out, two instances may both act on a directory that is changing owner. Release that directory's locks and plans first, and don't plan or apply it until the rollout is finished.
-- A compromised instance can't command the others, but it still has its own app's GitHub permissions, which include pushing commits and setting statuses. Protect the other instances' directories with required code owner review, dismiss approvals when new commits arrive, and pin required checks to their apps.
+- A compromised instance can't command the others, but it still has its own account's GitHub permissions, which include pushing commits and setting statuses. Protect the other instances' directories with required code owner review, dismiss approvals when new commits arrive, and pin required checks to their apps where they have one. A check of an instance with a token can't be pinned to it.
 - If a private instance can't be reached for longer than those few minutes, the command must be commented again.
-- Automation that comments commands needs its own GitHub identity, not an instance's app.
+- Automation that comments commands needs its own GitHub identity, not an instance's account.
 - Results still arrive as one comment and one set of statuses per instance.
-- Operators manage one GitHub App per instance. Forwarding adds certificates and network access between instances.
+- Operators manage one GitHub App or machine user per instance. A machine user can take up a paid seat, and its webhook is added to the repository by hand. Forwarding adds certificates and network access between instances.
 - Bitbucket, GitLab, Gitea and Azure DevOps can't use federation mode.
 - Don't use `mergeable` as a plan requirement when plan checks are required on GitHub: the plan would wait for its own check and never start.
 - It works on every GitHub plan. Enforcing reviews and required checks is left to GitHub; on private repositories that needs GitHub Pro for a personal account, or Team or higher for an organization. Atlantis adds nothing to replace it.
