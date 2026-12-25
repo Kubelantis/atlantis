@@ -115,14 +115,21 @@ An instance refuses to start if its key belongs to another app than its `bot`.
 
 1. Create a machine user for the instance, and give it write access to the repository.
 1. Set `user` to its username in the map, instead of `bot`.
-1. Create a [token](access-credentials.md#github-user) for it, and put it in the Secret:
+1. Create a fine-grained [token](access-credentials.md#github-user) for it, limited to
+   this repository. Automerge also needs `Contents: read and write`; without automerge,
+   keep `Contents` read-only.
+1. Put the token in the Secret, with a password for the instance's web pages, which are
+   otherwise open to anyone who can reach its URL:
 
     ```bash
     kubectl create namespace atlantis-aws-prod
     kubectl -n atlantis-aws-prod create secret generic atlantis-vcs \
       --from-literal=ATLANTIS_GH_USER=acme-atlantis-aws-prod \
       --from-literal=ATLANTIS_GH_TOKEN=... \
-      --from-literal=ATLANTIS_GH_WEBHOOK_SECRET=...
+      --from-literal=ATLANTIS_GH_WEBHOOK_SECRET=... \
+      --from-literal=ATLANTIS_WEB_BASIC_AUTH=true \
+      --from-literal=ATLANTIS_WEB_USERNAME=admin \
+      --from-literal=ATLANTIS_WEB_PASSWORD=...
     ```
 
 1. Add a [webhook](configuring-webhooks.md) to the repository for this instance, with its
@@ -148,6 +155,7 @@ serviceAccount:
 repoConfig: |
   repos:
     - id: github.com/acme/infra
+      plan_requirements: [approved]
       apply_requirements: [approved, mergeable]
   metrics:
     prometheus:
@@ -200,8 +208,23 @@ If you require the apply checks and use `mergeable` as an apply requirement, set
 `--gh-allow-mergeable-bypass-apply` as in the example. Otherwise the pull request waits
 for the apply, and the apply for the pull request.
 
-An instance's account can push commits and set statuses, so also require code owner reviews and dismiss
-approvals when new commits arrive. Atlantis relies on GitHub to enforce all of this.
+A plan runs code from the pull request with the instance's cloud credentials. With
+`plan_requirements: [approved]`, as in the example, nothing is planned until someone
+approves the pull request and then comments `atlantis plan`.
+
+Atlantis relies on GitHub for who may approve. An instance's account can approve pull
+requests, set statuses and, with write access to `Contents`, push commits. To keep one
+compromised instance from reaching the others' credentials:
+
+- Require code owner reviews, and don't make an instance's account a code owner. This
+  protects applies that require `mergeable`. `approved` alone accepts any approving
+  review, also one by an instance.
+- Dismiss approvals when new commits arrive. Otherwise code pushed after an approval is
+  planned as approved.
+- If you don't use automerge, give the instances' accounts read-only access to `Contents`,
+  so that they can't push code. Apps created on the setup page have write access; change
+  it in the app's settings. With automerge they need write access, so limit what the
+  cloud credentials used for plans can do.
 
 ### 5. Try it
 
