@@ -1,0 +1,45 @@
+// Copyright 2026 The Atlantis Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package cmd
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	. "github.com/runatlantis/atlantis/testing"
+)
+
+func TestValidateInstances(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "installation.yaml")
+	run := func(content string) (string, error) {
+		Ok(t, os.WriteFile(file, []byte(content), 0o600))
+		var stdout bytes.Buffer
+		c := (&ValidateInstancesCmd{Stdout: &stdout}).Init()
+		c.SilenceErrors = true
+		c.SetArgs([]string{file})
+		err := c.Execute()
+		return stdout.String(), err
+	}
+
+	out, err := run(`shared_command: atlantis
+default_instance: main
+instances:
+  main: { owned_dirs: ['^aws/'], bot: atlantis-main }
+  gcp:  { owned_dirs: ['^gcp/', '^google/'], bot: atlantis-gcp }
+`)
+	Ok(t, err)
+	Equals(t, `INSTANCE  COMMAND        BOT            OWNED DIRECTORIES
+gcp       atlantis-gcp   atlantis-gcp   ^gcp/ ^google/
+main      atlantis-main  atlantis-main  ^aws/ (everything else)
+
+Every instance also answers to "atlantis".
+`, out)
+
+	out, err = run("instances:\n  gcp: { owned_dirs: ['^gcp/'], bot: atlantis-gcp }\n")
+	Assert(t, err != nil && strings.Contains(err.Error(), "default_instance is required"), "got %v", err)
+	Equals(t, "", out)
+}

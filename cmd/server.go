@@ -140,6 +140,7 @@ const (
 	AllowDraftPRs                    = "allow-draft-prs"
 	EnableExternalStoresFlag         = "enable-external-stores"
 	PortFlag                         = "port"
+	InstanceConfigFlag               = "instance-config"
 	RepoConfigFlag                   = "repo-config"
 	RepoConfigJSONFlag               = "repo-config-json"
 	RepoAllowlistFlag                = "repo-allowlist"
@@ -479,6 +480,9 @@ var stringFlags = map[string]stringFlag{
 		description: "Path to directory to persist job output in, so job logs survive a restart. With multiple replicas each replica uses its own; to read completed logs from any replica, archive them with --" + EnableExternalStoresFlag + "." +
 			" If unset, defaults to the '" + logstore.DirName + "' subdirectory of --" + DataDirFlag + ".",
 		defaultValue: "",
+	},
+	InstanceConfigFlag: {
+		description: "Path to the installation map, which says which directories each instance owns in federation mode. Requires 'instance' in the server-side repo config.",
 	},
 	RepoConfigFlag: {
 		description: "Path to a repo config file, used to customize how Atlantis runs on each repo. See runatlantis.io/docs for more details.",

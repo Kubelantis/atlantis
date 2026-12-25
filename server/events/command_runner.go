@@ -548,7 +548,7 @@ func (c *DefaultCommandRunner) RunCommentCommandWithContext(traceCtx context.Con
 		TeamAllowlistChecker: c.TeamAllowlistChecker,
 	}
 
-	if !c.validateCtxAndComment(ctx, cmd.Name, true) {
+	if !c.validateCtxAndComment(ctx, cmd.Name, cmd.RepliesForAll()) {
 		return
 	}
 	if !c.cancelClosedCleanup(ctx, cmd.Name) {
@@ -607,6 +607,14 @@ func (c *DefaultCommandRunner) RunCommentCommandWithContext(traceCtx context.Con
 
 	cmdRunner.Run(ctx, cmd)
 	if ctx.CommandSkipped {
+		// With the shared command, the instance that owns the target acts, and
+		// the default instance alone says so if there is none.
+		if ctx.CommandRefusal != "" && (!cmd.IsShared() || (ctx.CommandRefusedByAll && cmd.RepliesForAll())) {
+			reply := fmt.Sprintf("**%s refused**: %s", cmd.Name.TitleString(), ctx.CommandRefusal)
+			if err := c.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, reply, ""); err != nil {
+				ctx.Log.Err("unable to comment on pull request: %s", err)
+			}
+		}
 		return
 	}
 

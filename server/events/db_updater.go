@@ -13,6 +13,9 @@ import (
 
 type DBUpdater struct {
 	Database db.Database
+	// UnappliedStatusUpdater, if set, sets the apply status to pending when a
+	// discarded plan leaves a project unapplied. Used in federation mode.
+	UnappliedStatusUpdater CommitStatusUpdater
 }
 
 func (c *DBUpdater) updateDB(ctx *command.Context, pull models.PullRequest, results []command.ProjectResult) (models.PullStatus, error) {
@@ -114,6 +117,10 @@ func (c *DBUpdater) updateDBForDiscardedPlans(ctx *command.Context, pull models.
 	if len(discarded) == 0 {
 		return nil
 	}
-	_, err = c.updateDB(ctx, pull, discarded)
-	return err
+	updated, err := c.updateDB(ctx, pull, discarded)
+	if err != nil {
+		return err
+	}
+	publishUnapplied(ctx.Log, c.UnappliedStatusUpdater, &updated)
+	return nil
 }

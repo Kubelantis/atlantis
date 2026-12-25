@@ -51,9 +51,11 @@ func main() {
 	version := &cmd.VersionCmd{AtlantisVersion: atlantisVersion}
 	testdrive := &cmd.TestdriveCmd{}
 	migrateWorkflows := &cmd.MigrateWorkflowsCmd{Stdout: os.Stdout, Stderr: os.Stderr}
+	validateInstances := &cmd.ValidateInstancesCmd{Stdout: os.Stdout}
 	cmd.RootCmd.AddCommand(server.Init())
 	cmd.RootCmd.AddCommand(version.Init())
 	cmd.RootCmd.AddCommand(testdrive.Init())
 	cmd.RootCmd.AddCommand(migrateWorkflows.Init())
+	cmd.RootCmd.AddCommand(validateInstances.Init())
 	cmd.Execute()
 }

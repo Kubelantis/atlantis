@@ -1156,6 +1156,55 @@ Include git untracked files in the Atlantis modified file list.
 Used for example with [pre workflow hooks](pre-workflow-hooks.md) that
 dynamically generate Terraform files.
 
+### `--instance-config` <Badge text="v0.45.0+" type="info"/>
+
+```bash
+atlantis server --instance-config="/etc/atlantis/installation.yaml"
+# or
+ATLANTIS_INSTANCE_CONFIG="/etc/atlantis/installation.yaml"
+```
+
+::: warning
+Federation mode is new and hasn't been used in production yet. Try it on a test
+repository first.
+:::
+
+Path to the installation map, the file that says which directories each
+instance owns in federation mode. It requires `instance` in the
+[server-side repo config](server-side-repo-config.md#top-level-keys).
+Check the file with `atlantis validate-instances <file>`.
+
+Run each instance in its own Kubernetes namespace, because locks and pull request
+status are kept there, and give each its own plan and log store location. Instances
+that share them would release each other's locks and delete each other's plans.
+
+Each instance answers to its own command, `atlantis-<name>` unless the map sets
+`executable_name`, and to a mention of its GitHub App, `@<app slug>`. If the map sets
+`shared_command`, every instance answers to that too:
+
+- Each instance acts on its own projects, plans and locks, and one with nothing to do
+  posts no comment.
+- The default instance replies to `help`, to commands with mistakes, and when no
+  instance has the project given with `-p`.
+- `import` needs `-d`, `-w` or `-p`, so that only one instance imports the resource.
+- Command permissions are checked by each instance, so a user who isn't allowed to run
+  a command gets a reply from each instance that refuses it.
+
+The `run` alias isn't accepted, and instances ignore comments written by the GitHub App
+of any instance in the map.
+
+In federation mode the installation map sets the instance's command and commit status
+name, so `--executable-name` and `--vcs-status-name` aren't needed. Every instance
+reports a plan, policy check and apply status on every pull request, and an instance
+[automerges](automerging.md) only once all of them are successful, so:
+
+- Turn automerge on in every instance, or in `atlantis.yaml`. The last instance to
+  apply does the merge.
+- `--silence-vcs-status-no-plans` and `--silence-vcs-status-no-projects` can't be used.
+- With [`--gh-allow-mergeable-bypass-apply`](#gh-allow-mergeable-bypass-apply), the
+  `mergeable` requirement ignores the other instances' apply checks too, but not their
+  plan or policy checks.
+
 ### `--job-log-dir`
 
 ```bash

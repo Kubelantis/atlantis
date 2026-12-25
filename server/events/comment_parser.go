@@ -17,6 +17,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/google/shlex"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
+	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
 	"github.com/runatlantis/atlantis/server/utils"
@@ -95,6 +96,9 @@ type CommentParser struct {
 	// rejected when supplied as comment extra args (after "--").
 	// Populated by NewCommentParser from UserConfig.ToBlockedExtraArgs().
 	BlockedExtraArgs []string
+	// Federation, if set, makes the parser answer to the names of this
+	// server's instance and to the installation's shared command.
+	Federation *federation.Scope
 }
 
 // NewCommentParser returns a CommentParser.
@@ -154,6 +158,72 @@ type CommentParseResult struct {
 // - atlantis approve_policies
 // - atlantis import ADDRESS ID
 func (e *CommentParser) Parse(rawComment string, vcsHost models.VCSHostType) CommentParseResult {
+	if e.Federation != nil {
+		return e.parseFederated(rawComment, vcsHost)
+	}
+	return e.parse(rawComment, vcsHost, nil)
+}
+
+// parseFederated parses a comment as one of several instances that all get it.
+func (e *CommentParser) parseFederated(rawComment string, vcsHost models.VCSHostType) CommentParseResult {
+	installation, instance := e.Federation.Map, e.Federation.Instance
+	isDefault := instance.Name == installation.DefaultInstance
+
+	words := strings.Fields(strings.Trim(strings.TrimSpace(rawComment), "`"))
+	if len(words) == 0 {
+		return CommentParseResult{Ignore: true}
+	}
+	first := strings.ToLower(words[0])
+	if first == instance.Command || first == "@"+instance.Bot {
+		result := e.parse(rawComment, vcsHost, []string{instance.Command, "@" + instance.Bot})
+		if result.Command != nil {
+			result.Command.DefaultInstance = isDefault
+		}
+		return result
+	}
+	if installation.SharedCommand == "" || installation.IsCommand(first) {
+		return CommentParseResult{Ignore: true}
+	}
+
+	// Replies show the command that was used, because it's the one that
+	// reaches every instance.
+	shared := *e
+	shared.ExecutableName = installation.SharedCommand
+	result := shared.parse(rawComment, vcsHost, []string{installation.SharedCommand})
+	if cmd := result.Command; cmd != nil {
+		cmd.Shared = true
+		cmd.DefaultInstance = isDefault
+		switch {
+		case cmd.Name == command.Import && !cmd.IsForSpecificProject():
+			// One Atlantis refuses to import into several projects. Instances
+			// can't tell whether another one is importing the same address.
+			result = CommentParseResult{CommentResponse: fmt.Sprintf("**Import refused**: `%s import` reaches every instance. Say which project to import into with `-d`, `-w` or `-p`.", installation.SharedCommand)}
+		case !e.ownsTarget(cmd):
+			return CommentParseResult{Ignore: true}
+		}
+	}
+	// Help, unknown commands and wrong flags get one reply.
+	if result.CommentResponse != "" && !isDefault {
+		return CommentParseResult{Ignore: true}
+	}
+	return result
+}
+
+// ownsTarget returns false if cmd names a directory another instance owns. The
+// owners of projects given by name, or by a pattern, are only known later.
+func (e *CommentParser) ownsTarget(cmd *CommentCommand) bool {
+	if !cmd.IsForSpecificProject() || cmd.ProjectName != "" || containsGlobPattern(cmd.RepoRelDir) {
+		return true
+	}
+	if cmd.RepoRelDir == "" {
+		return e.Federation.Owns(DefaultRepoRelDir)
+	}
+	return e.Federation.Owns(cmd.RepoRelDir)
+}
+
+// parse parses a comment that starts with one of executableNames, or with one
+// of the names of a single Atlantis if that's nil.
+func (e *CommentParser) parse(rawComment string, vcsHost models.VCSHostType, executableNames []string) CommentParseResult {
 	comment := strings.TrimSpace(rawComment)
 	comment = strings.Trim(comment, "`")
 
@@ -200,7 +270,9 @@ func (e *CommentParser) Parse(rawComment string, vcsHost models.VCSHostType) Com
 	case models.AzureDevops:
 		vcsUser = e.AzureDevopsUser
 	}
-	executableNames := []string{"run", e.ExecutableName, "@" + vcsUser}
+	if executableNames == nil {
+		executableNames = []string{"run", e.ExecutableName, "@" + vcsUser}
+	}
 	if !slices.Contains(executableNames, executableName) {
 		return CommentParseResult{Ignore: true}
 	}

@@ -107,6 +107,9 @@ type PlanCommandRunner struct {
 	pullReqStatusFetcher  vcs.PullReqStatusFetcher
 	SilencePRComments     []string
 	PendingApplyStatus    bool
+	// FederationMode is true if other instances rely on this server's
+	// statuses to know when the pull request can be merged.
+	FederationMode bool
 }
 
 func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
@@ -196,12 +199,11 @@ func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
 
 	p.publishPlanStatuses(projectCmds, result, models.SuccessCommitStatus)
 	p.pullUpdater.updatePull(ctx, AutoplanCommand{}, result)
-	p.updateCommitStatus(ctx, pullStatus, command.Plan)
-	p.updateCommitStatus(ctx, pullStatus, command.Apply)
+	runPolicyChecks := len(policyCheckCmds) > 0 && !result.HasErrors() && !result.PlansDeleted
+	p.publishCombinedStatuses(ctx, pullStatus, runPolicyChecks)
 
 	// Check if there are any planned projects and if there are any errors or if plans are being deleted
-	if len(policyCheckCmds) > 0 &&
-		(!result.HasErrors() && !result.PlansDeleted) {
+	if runPolicyChecks {
 		// Run policy_check command
 		ctx.Log.Info("Running policy_checks for all plans")
 
@@ -212,6 +214,9 @@ func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
 		ctx.PullStatus = &pullStatus
 
 		p.policyCheckCommandRunner.Run(ctx, policyCheckCmds)
+	} else if p.FederationMode && len(policyCheckCmds) == 0 && !result.HasErrors() {
+		// Other instances wait for this status, also when no policies are set up.
+		p.policyCheckCommandRunner.Run(ctx, nil)
 	}
 }
 
@@ -264,7 +269,7 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 		}
 		noProjectPullStatus = &pullStatus
 	}
-	if len(projectCmds) == 0 && p.SilenceNoProjects {
+	if len(projectCmds) == 0 && (p.SilenceNoProjects || cmd.IsShared()) {
 		if cmd.IsForSpecificProject() {
 			ctx.Log.Info("determined there was no project to run plan in")
 		}
@@ -352,8 +357,7 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 
 	p.publishPlanStatuses(projectCmds, result, models.SuccessCommitStatus)
 	p.pullUpdater.updatePull(ctx, cmd, result)
-	p.updateCommitStatus(ctx, pullStatus, command.Plan)
-	p.updateCommitStatus(ctx, pullStatus, command.Apply)
+	p.publishCombinedStatuses(ctx, pullStatus, len(policyCheckCmds) > 0 && !result.HasErrors() && !result.PlansDeleted)
 
 	// Runs policy checks step after all plans are successful.
 	// This step does not approve any policies that require approval.
@@ -425,6 +429,23 @@ func (p *PlanCommandRunner) updatePendingCommitStatus(ctx *command.Context, comm
 	}
 }
 
+// publishCombinedStatuses sets the plan and apply statuses after a plan. In
+// federation mode a successful plan status comes last: until then, earlier
+// successful policy check and apply statuses must not make the new plan look
+// done to the other instances.
+func (p *PlanCommandRunner) publishCombinedStatuses(ctx *command.Context, pullStatus models.PullStatus, policyChecksFollow bool) {
+	if !p.FederationMode {
+		p.updateCommitStatus(ctx, pullStatus, command.Plan)
+		p.updateCommitStatus(ctx, pullStatus, command.Apply)
+		return
+	}
+	if policyChecksFollow {
+		p.updatePendingCommitStatus(ctx, command.PolicyCheck)
+	}
+	p.updateCommitStatus(ctx, pullStatus, command.Apply)
+	p.updateCommitStatus(ctx, pullStatus, command.Plan)
+}
+
 func (p *PlanCommandRunner) updateCommitStatus(ctx *command.Context, pullStatus models.PullStatus, commandName command.Name) {
 	var numSuccess int
 	var numErrored int
@@ -453,8 +474,12 @@ func (p *PlanCommandRunner) updateCommitStatus(ctx *command.Context, pullStatus 
 			// When there are planned changes that haven't been applied yet:
 			// - GitLab: Set status to pending if PendingApplyStatus is enabled
 			//           This prevents MR merging until all applies complete
+			// - Federation mode: Set status to pending, because the other
+			//           instances merge once every apply status is successful
 			// - Other VCS: Leave status unchanged (existing behavior)
-			if ctx.Pull.BaseRepo.VCSHost.Type == models.Gitlab && p.PendingApplyStatus {
+			if p.FederationMode {
+				status = models.PendingCommitStatus
+			} else if ctx.Pull.BaseRepo.VCSHost.Type == models.Gitlab && p.PendingApplyStatus {
 				ctx.Log.Debug("Pending Apply Status is set. Pipeline status will be marked as pending since there are changes to apply")
 				status = models.PendingCommitStatus
 			} else {

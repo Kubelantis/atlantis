@@ -5,12 +5,14 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
 	"github.com/google/go-github/v88/github"
@@ -171,6 +173,28 @@ func (c *AppCredentials) GetUser() (string, error) {
 	// Currently there is no way to get the bot's login info, so this is a
 	// hack until Github exposes that.
 	return fmt.Sprintf("%s[bot]", app.GetSlug()), nil
+}
+
+// slugFromKeyTimeout bounds the startup lookup in SlugFromKey.
+const slugFromKeyTimeout = 30 * time.Second
+
+// SlugFromKey asks GitHub which app the private key belongs to. Unlike
+// GetUser, it doesn't rely on the configured AppSlug.
+func (c *AppCredentials) SlugFromKey(ctx context.Context) (string, error) {
+	client, err := c.newJWTClient()
+	if err != nil {
+		return "", fmt.Errorf("initializing JWT client: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, slugFromKeyTimeout)
+	defer cancel()
+	app, _, err := client.Apps.Get(ctx, "")
+	if err != nil {
+		return "", fmt.Errorf("getting app details: %w", err)
+	}
+	if app.GetSlug() == "" {
+		return "", errors.New("getting app details: GitHub returned no app slug")
+	}
+	return app.GetSlug(), nil
 }
 
 // newJWTClient returns a GitHub client authenticated with the app's JWT

@@ -19,6 +19,7 @@ import (
 	"github.com/drmaxgit/go-azuredevops/azuredevops"
 	"github.com/google/go-github/v88/github"
 	"github.com/microcosm-cc/bluemonday"
+	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/events"
 	"github.com/runatlantis/atlantis/server/events/models"
 	"github.com/runatlantis/atlantis/server/events/vcs"
@@ -62,6 +63,8 @@ type VCSEventsController struct {
 	ApplyDisabled  bool
 	EmojiReaction  string
 	ExecutableName string
+	// Federation, if set, is the installation this instance belongs to.
+	Federation *federation.Scope
 	// ClosedPulls, if set, durably marks a closed pull before its cleanup,
 	// so a cleanup deferred behind a running command isn't lost.
 	ClosedPulls events.ClosedPullRecorder
@@ -703,6 +706,15 @@ func (e *VCSEventsController) handleCommentEvent(logger logging.SimpleLogging, b
 		"pull", pullNum,
 	)
 
+	// An instance that could command the others would act with their
+	// credentials, so none takes commands from an instance's app.
+	if e.Federation != nil && e.Federation.Map.IsApp(user.Username) {
+		logger.Debug("ignoring comment by instance app %q", user.Username)
+		return HTTPResponse{
+			body: "Ignoring comment by an instance's app",
+		}
+	}
+
 	parseResult := e.CommentParser.Parse(comment, vcsHost)
 	if parseResult.Ignore {
 		truncated := comment
@@ -722,7 +734,9 @@ func (e *VCSEventsController) handleCommentEvent(logger logging.SimpleLogging, b
 	// At this point we know it's a command we're not supposed to ignore, so now
 	// we check if this repo is allowed to run commands in the first place.
 	if !e.RepoAllowlistChecker.IsAllowlisted(baseRepo.FullName, baseRepo.VCSHost.Hostname) {
-		e.commentNotAllowlisted(baseRepo, pullNum)
+		if parseResult.Command.RepliesForAll() {
+			e.commentNotAllowlisted(baseRepo, pullNum)
+		}
 
 		err := errors.New("repo not allowlisted")
 
