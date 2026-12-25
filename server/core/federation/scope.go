@@ -52,3 +52,12 @@ func (s *Scope) CheckApp(slug string) error {
 	}
 	return nil
 }
+
+// CheckUser returns an error unless login, the user an instance's token
+// belongs to, is the user in its map entry.
+func (s *Scope) CheckUser(login string) error {
+	if s.Instance.User == "" || !s.Instance.HasLogin(login) {
+		return fmt.Errorf("the GitHub token belongs to %q, but the user of instance %q is %q", login, s.Instance.Name, s.Instance.User)
+	}
+	return nil
+}

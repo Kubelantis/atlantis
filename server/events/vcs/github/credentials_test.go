@@ -253,3 +253,19 @@ func TestAppCredentials_SlugFromKey(t *testing.T) {
 	_, err = appCreds.SlugFromKey(t.Context())
 	Assert(t, err != nil, "an invalid key must be an error")
 }
+
+func TestUserCredentials_LoginFromToken(t *testing.T) {
+	defer disableSSLVerification()()
+	testServer, err := testdata.GithubAppTestServer(t)
+	Ok(t, err)
+
+	// The configured user is wrong on purpose: only the token counts.
+	creds := &github.UserCredentials{User: "someone", Token: testdata.UserToken}
+	login, err := creds.LoginFromToken(t.Context(), testServer)
+	Ok(t, err)
+	Equals(t, "Octouser", login)
+
+	creds.Token = "wrong"
+	_, err = creds.LoginFromToken(t.Context(), testServer)
+	Assert(t, err != nil, "an invalid token must be an error")
+}

@@ -317,7 +317,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			githubAppEnabled = true
 		}
 		if federationScope != nil && !setupOnly {
-			if err := checkFederationIdentity(federationScope, githubCredentials); err != nil {
+			if err := checkFederationIdentity(federationScope, githubCredentials, userConfig.GithubHostname); err != nil {
 				return nil, err
 			}
 		}
@@ -1209,7 +1209,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		GithubHostname:      userConfig.GithubHostname,
 		GithubOrg:           userConfig.GithubOrg,
 	}
-	if federationScope != nil {
+	if federationScope != nil && federationScope.Instance.Bot != "" {
 		// The app's slug, which GitHub makes from its name, must be the bot.
 		githubAppController.AppName = federationScope.Instance.Bot
 	}

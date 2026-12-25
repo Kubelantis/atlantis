@@ -174,8 +174,8 @@ func (e *CommentParser) parseFederated(rawComment string, vcsHost models.VCSHost
 		return CommentParseResult{Ignore: true}
 	}
 	first := strings.ToLower(words[0])
-	if first == instance.Command || first == "@"+instance.Bot {
-		result := e.parse(rawComment, vcsHost, []string{instance.Command, "@" + instance.Bot})
+	if first == instance.Command || first == "@"+instance.Account() {
+		result := e.parse(rawComment, vcsHost, []string{instance.Command, "@" + instance.Account()})
 		if result.Command != nil {
 			result.Command.DefaultInstance = isDefault
 		}

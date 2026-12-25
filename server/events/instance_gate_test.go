@@ -31,6 +31,7 @@ const gateMap = `
 default_instance: default
 instances:
   gcp: { owned_dirs: ['^gcp/'], bot: atlantis-gcp, vcs_status_name: tf-gcp }
+  aws: { owned_dirs: ['^aws/'], user: Atlantis-AWS }
   default: { bot: atlantis-default }
 `
 
@@ -65,7 +66,7 @@ func (f *fakeInstanceStatuses) PullIsMerged(logging.SimpleLogging, models.PullRe
 // allDone returns the statuses of an installation where every instance is done.
 func allDone() *fakeInstanceStatuses {
 	statuses := map[string]models.ReportedStatus{}
-	for name, bot := range map[string]string{"tf-gcp": "atlantis-gcp[bot]", "atlantis-default": "atlantis-default[bot]"} {
+	for name, bot := range map[string]string{"tf-gcp": "atlantis-gcp[bot]", "atlantis-aws": "atlantis-aws", "atlantis-default": "atlantis-default[bot]"} {
 		for _, cmd := range []string{"plan", "policy_check", "apply"} {
 			statuses[name+"/"+cmd] = models.ReportedStatus{Success: true, Creator: bot}
 		}
@@ -98,6 +99,12 @@ func TestInstanceGate_NotDone(t *testing.T) {
 		"other bot": {func(s map[string]models.ReportedStatus) {
 			s["tf-gcp/apply"] = models.ReportedStatus{Success: true, Creator: "atlantis-default[bot]"}
 		}, `was set by "atlantis-default[bot]"`},
+		"other case, user": {func(s map[string]models.ReportedStatus) {
+			s["atlantis-aws/plan"] = models.ReportedStatus{Success: true, Creator: "Atlantis-AWS"}
+		}, ""},
+		"app named like the user": {func(s map[string]models.ReportedStatus) {
+			s["atlantis-aws/plan"] = models.ReportedStatus{Success: true, Creator: "atlantis-aws[bot]"}
+		}, `was set by "atlantis-aws[bot]"`},
 		"user named like the bot": {func(s map[string]models.ReportedStatus) {
 			s["tf-gcp/apply"] = models.ReportedStatus{Success: true, Creator: "atlantis-gcp"}
 		}, `was set by "atlantis-gcp"`},

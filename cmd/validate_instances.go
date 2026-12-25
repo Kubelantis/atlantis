@@ -43,13 +43,13 @@ func (v *ValidateInstancesCmd) run(file string) error {
 		return err
 	}
 	w := tabwriter.NewWriter(v.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "INSTANCE\tCOMMAND\tBOT\tOWNED DIRECTORIES")
+	fmt.Fprintln(w, "INSTANCE\tCOMMAND\tGITHUB ACCOUNT\tOWNED DIRECTORIES")
 	for _, instance := range m.Instances() {
 		owned := instance.OwnedDirs
 		if instance.Name == m.DefaultInstance {
 			owned = slices.Concat(owned, []string{"(everything else)"})
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", instance.Name, instance.Command, instance.Bot, strings.Join(owned, " "))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", instance.Name, instance.Command, instance.Login(), strings.Join(owned, " "))
 	}
 	if err := w.Flush(); err != nil {
 		return err

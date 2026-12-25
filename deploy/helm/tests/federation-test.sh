@@ -33,7 +33,7 @@ has "map path" 'value: /etc/atlantis/installation.yaml' "$tmp/on.yaml"
 has "git credentials" 'name: ATLANTIS_WRITE_GIT_CREDS' "$tmp/on.yaml"
 
 # The pods must restart when only the map changes.
-sed 's/111111111111/222222222222/' installation.yaml > "$tmp/changed.yaml"
+sed 's/111111111111/333333333333/' installation.yaml > "$tmp/changed.yaml"
 render "$tmp/changed.yaml" > "$tmp/on2.yaml"
 if [ "$(grep checksum/config "$tmp/on.yaml")" = "$(grep checksum/config "$tmp/on2.yaml")" ]; then
   fail "a changed map must change the pod template"
@@ -66,13 +66,16 @@ rejects_edit() {
 
 rejects_edit 'default_instance is required' '/^default_instance/d'
 rejects_edit 'default_instance "nope" is not in instances' 's/^default_instance.*/default_instance: nope/'
-rejects_edit 'federation.instance "gcp" is not in instances, which has aws-prod, default' '/^  gcp:/d'
+rejects_edit 'federation.instance "gcp" is not in instances, which has aws-dev, aws-prod, default' '/^  gcp:/d'
 rejects_edit 'unknown key "shared_comand"' 's/^shared_command/shared_comand/'
 rejects_edit 'unknown key "dirs"' 's/^(  aws-prod: \{ )owned_dirs/\1dirs/'
 rejects_edit 'instance "aws-prod": owned_dirs is required' "s/owned_dirs: \['\^aws[^]]*\], //"
 rejects_edit 'instance "default": bot is required' 's/bot: acme-atlantis-default/bot: ""/'
 rejects_edit 'is not a GitHub App slug' 's/acme-atlantis-default/acme_default/'
-rejects_edit 'have the same bot "acme-atlantis-gcp"' 's/acme-atlantis-default/acme-atlantis-gcp/'
+rejects_edit 'have the same bot or user "acme-atlantis-gcp"' 's/acme-atlantis-default/acme-atlantis-gcp/'
+rejects_edit 'have the same bot or user "acme-atlantis-gcp"' 's/user: Acme-Atlantis-Dev/user: Acme-Atlantis-GCP/'
+rejects_edit "bot and user can't both be set" 's/user: Acme-Atlantis-Dev/user: x, bot: y/'
+rejects_edit 'is not a GitHub username' 's/user: Acme-Atlantis-Dev/user: "x[bot]"/'
 rejects_edit 'have the same command "atlantis-default"' 's/tf-gcp/atlantis-default/'
 rejects_edit 'have the same commit status name "atlantis-default"' 's/TF.gcp/Atlantis-Default/'
 rejects_edit 'have the same owned_dirs "^gcp/"' "s#\^aws/111111111111/#^gcp/#"

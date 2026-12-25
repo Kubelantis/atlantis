@@ -87,7 +87,7 @@ spec:
             {{- if .Values.federation.instance }}
             - name: ATLANTIS_INSTANCE_CONFIG
               value: /etc/atlantis/installation.yaml
-            # Required with a GitHub App, which every instance has.
+            # Required with a GitHub App. Lets git use a token too.
             - name: ATLANTIS_WRITE_GIT_CREDS
               value: "true"
             {{- end }}

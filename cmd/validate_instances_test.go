@@ -29,12 +29,12 @@ func TestValidateInstances(t *testing.T) {
 default_instance: main
 instances:
   main: { owned_dirs: ['^aws/'], bot: atlantis-main }
-  gcp:  { owned_dirs: ['^gcp/', '^google/'], bot: atlantis-gcp }
+  gcp:  { owned_dirs: ['^gcp/', '^google/'], user: Atlantis-GCP }
 `)
 	Ok(t, err)
-	Equals(t, `INSTANCE  COMMAND        BOT            OWNED DIRECTORIES
-gcp       atlantis-gcp   atlantis-gcp   ^gcp/ ^google/
-main      atlantis-main  atlantis-main  ^aws/ (everything else)
+	Equals(t, `INSTANCE  COMMAND        GITHUB ACCOUNT      OWNED DIRECTORIES
+gcp       atlantis-gcp   atlantis-gcp        ^gcp/ ^google/
+main      atlantis-main  atlantis-main[bot]  ^aws/ (everything else)
 
 Every instance also answers to "atlantis".
 `, out)

@@ -6,7 +6,6 @@ package events
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -37,7 +36,7 @@ var instanceStatusCommands = []command.Name{command.Plan, command.PolicyCheck, c
 
 // NotDone returns why pull can't be merged yet, or "" if the plan, policy
 // check and apply statuses of every instance are successful on its head
-// commit. A status set by anyone but the instance's own app doesn't count.
+// commit. A status set by anyone but the instance's own account doesn't count.
 func (g *InstanceGate) NotDone(logger logging.SimpleLogging, pull models.PullRequest) (string, error) {
 	if pull.HeadCommit == "" {
 		return "", errors.New("the pull request has no head commit")
@@ -59,9 +58,8 @@ func (g *InstanceGate) NotDone(logger logging.SimpleLogging, pull models.PullReq
 			switch {
 			case !ok:
 				return fmt.Sprintf("instance %q hasn't set status %q", instance.Name, context), nil
-			// The [bot] suffix is only for apps: a user can't have it.
-			case !strings.EqualFold(status.Creator, instance.Bot+"[bot]"):
-				return fmt.Sprintf("status %q was set by %q, not by the app of instance %q", context, status.Creator, instance.Name), nil
+			case !instance.HasLogin(status.Creator):
+				return fmt.Sprintf("status %q was set by %q, not by %q, the account of instance %q", context, status.Creator, instance.Login(), instance.Name), nil
 			case !status.Success:
 				return fmt.Sprintf("status %q of instance %q isn't successful", context, instance.Name), nil
 			}

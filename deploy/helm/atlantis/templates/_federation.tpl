@@ -52,7 +52,7 @@ Fails with every problem found, or renders nothing.
 {{- $isDefault := eq $key (toString $map.default_instance) -}}
 {{- $prefix := printf "instance %q:" $key -}}
 {{- range $field := keys $entry | sortAlpha -}}
-{{- if not (has $field (list "owned_dirs" "bot" "executable_name" "vcs_status_name" "address")) -}}
+{{- if not (has $field (list "owned_dirs" "bot" "user" "executable_name" "vcs_status_name" "address")) -}}
 {{- $errors = append $errors (printf "%s unknown key %q" $prefix $field) -}}
 {{- end -}}
 {{- end -}}
@@ -60,10 +60,15 @@ Fails with every problem found, or renders nothing.
 {{- $errors = append $errors (printf "%s name must be lowercase letters, digits and single hyphens" $prefix) -}}
 {{- end -}}
 {{- $bot := $entry.bot | default "" | toString | trim | lower | trimSuffix "[bot]" -}}
-{{- if not $bot -}}
-{{- $errors = append $errors (printf "%s bot is required" $prefix) -}}
-{{- else if not (regexMatch $name $bot) -}}
+{{- $user := $entry.user | default "" | toString | trim | lower -}}
+{{- if not (or $bot $user) -}}
+{{- $errors = append $errors (printf "%s bot is required, or user for an instance with a token" $prefix) -}}
+{{- else if and $bot $user -}}
+{{- $errors = append $errors (printf "%s bot and user can't both be set" $prefix) -}}
+{{- else if and $bot (not (regexMatch $name $bot)) -}}
 {{- $errors = append $errors (printf "%s bot %q is not a GitHub App slug" $prefix $bot) -}}
+{{- else if and $user (not (regexMatch "^[a-z0-9][a-z0-9_-]*$" $user)) -}}
+{{- $errors = append $errors (printf "%s user %q is not a GitHub username" $prefix $user) -}}
 {{- end -}}
 {{- $command := default (printf "atlantis-%s" $key) $entry.executable_name -}}
 {{- if or (not (regexMatch $name $command)) (has $command (list "run" "terraform")) -}}
@@ -76,7 +81,7 @@ Fails with every problem found, or renders nothing.
 {{- if not (regexMatch "^[A-Za-z0-9._-]+$" $status) -}}
 {{- $errors = append $errors (printf "%s vcs_status_name %q isn't allowed" $prefix $status) -}}
 {{- end -}}
-{{- $claims := list (list "bot" $bot) (list "command" $command) (list "commit status name" (lower $status)) -}}
+{{- $claims := list (list "bot or user" (default $bot $user)) (list "command" $command) (list "commit status name" (lower $status)) -}}
 {{- range $entry.owned_dirs -}}
 {{- /* Fails if the expression is invalid. */ -}}
 {{- $_ := mustRegexMatch (toString .) "" -}}

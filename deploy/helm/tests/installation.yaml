@@ -4,4 +4,5 @@ default_instance: default
 instances:
   aws-prod: { owned_dirs: ['^aws/111111111111/'], bot: acme-atlantis-aws-prod }
   gcp: { owned_dirs: ['^gcp/', '^modules/gcp-[^/]+/'], bot: 'acme-atlantis-gcp[bot]', executable_name: tf-gcp, vcs_status_name: TF.gcp }
+  aws-dev: { owned_dirs: ['^aws/222222222222/'], user: Acme-Atlantis-Dev }
   default: { bot: acme-atlantis-default }

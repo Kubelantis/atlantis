@@ -126,7 +126,10 @@ func TestParse_Invalid(t *testing.T) {
 		"never matches":        {entry("  x: { owned_dirs: ['^x$'], bot: b-x }\n"), "can't match any directory"},
 		"leading slash":        {entry("  x: { owned_dirs: ['^/x/'], bot: b-x }\n"), "can't match any directory"},
 		"overlap":              {entry("  x: { owned_dirs: ['^gcp/prod/'], bot: b-x }\n"), "overlap"},
-		"same bot":             {entry("  x: { owned_dirs: ['^x/'], bot: 'B-gcp[bot]' }\n"), `instances "gcp" and "x" have the same bot "b-gcp"`},
+		"same bot":             {entry("  x: { owned_dirs: ['^x/'], bot: 'B-gcp[bot]' }\n"), `instances "gcp" and "x" have the same bot or user "b-gcp"`},
+		"user named like bot":  {entry("  x: { owned_dirs: ['^x/'], user: B-gcp }\n"), `have the same bot or user "b-gcp"`},
+		"bot and user":         {entry("  x: { owned_dirs: ['^x/'], bot: b-x, user: u-x }\n"), "bot and user can't both be set"},
+		"bad user":             {entry("  x: { owned_dirs: ['^x/'], user: 'u-x[bot]' }\n"), "is not a GitHub username"},
 		"same command":         {entry("  x: { owned_dirs: ['^x/'], bot: b-x, executable_name: atlantis-gcp }\n"), `have the same command "atlantis-gcp"`},
 		"same status name":     {entry("  x: { owned_dirs: ['^x/'], bot: b-x, vcs_status_name: Atlantis-GCP }\n"), "have the same commit status name"},
 		"command is shared":    {"shared_command: atlantis\n" + entry("  x: { owned_dirs: ['^x/'], bot: b-x, executable_name: atlantis }\n"), "is the shared_command"},
@@ -165,19 +168,19 @@ func TestLoad(t *testing.T) {
 	Equals(t, 4, len(m.Instances()))
 }
 
-func TestIsCommandAndIsApp(t *testing.T) {
-	m, err := federation.Parse([]byte("default_instance: a\ninstances:\n  a: { bot: my-app }\n  b: { bot: b-app, executable_name: tf-b, owned_dirs: ['^b/'] }\n"))
+func TestIsCommandAndIsInstanceLogin(t *testing.T) {
+	m, err := federation.Parse([]byte("default_instance: a\ninstances:\n  a: { bot: my-app }\n  b: { bot: b-app, executable_name: tf-b, owned_dirs: ['^b/'] }\n  c: { user: C-User_acme, owned_dirs: ['^c/'] }\n"))
 	Ok(t, err)
-	for _, word := range []string{"atlantis-a", "@my-app", "tf-b", "@b-app"} {
+	for _, word := range []string{"atlantis-a", "@my-app", "tf-b", "@b-app", "@c-user_acme"} {
 		Assert(t, m.IsCommand(word), "%q invokes an instance", word)
 	}
-	for _, word := range []string{"", "@", "atlantis", "atlantis-b", "my-app", "@a"} {
+	for _, word := range []string{"", "@", "atlantis", "atlantis-b", "my-app", "@a", "@c-user_acme[bot]"} {
 		Assert(t, !m.IsCommand(word), "%q invokes no instance", word)
 	}
-	for _, login := range []string{"my-app[bot]", "B-App[bot]"} {
-		Assert(t, m.IsApp(login), "%q is an instance's app", login)
+	for _, login := range []string{"my-app[bot]", "B-App[bot]", "c-user_acme", "C-User_acme"} {
+		Assert(t, m.IsInstanceLogin(login), "%q is an instance's account", login)
 	}
-	for _, login := range []string{"", "[bot]", "my-app", "other[bot]"} {
-		Assert(t, !m.IsApp(login), "%q is not an instance's app", login)
+	for _, login := range []string{"", "[bot]", "my-app", "other[bot]", "c-user_acme[bot]"} {
+		Assert(t, !m.IsInstanceLogin(login), "%q is not an instance's account", login)
 	}
 }

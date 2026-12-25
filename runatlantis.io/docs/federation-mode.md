@@ -18,8 +18,11 @@ repository first. It needs Atlantis v0.45.0 or later.
 
 - GitHub. Other VCS hosts aren't supported.
 - Kubernetes, and one Helm release in its own namespace for each instance.
-- One [GitHub App](access-credentials.md#github-app) for each instance. A GitHub token
-  doesn't work.
+- A GitHub account of its own for each instance: a
+  [GitHub App](access-credentials.md#github-app), or a machine user with a
+  [token](access-credentials.md#github-user). Use an app if you can. Its tokens expire
+  after an hour, it reaches only the repositories it's installed on, and it comes with
+  its own webhook.
 - A URL for each instance that GitHub can reach.
 
 These flags can't be used: `--api-secret`, `--enable-drift-detection`,
@@ -53,6 +56,7 @@ instances:
 | `shared_command` | Optional. The command every instance answers to. If you're replacing an existing Atlantis, leave it out until [step 6](#_6-turn-on-the-shared-command). |
 | `owned_dirs` | Regular expressions that start with `^`. They're matched against a project's directory with a trailing slash, so `^gcp/` covers `gcp` and `gcp/network`. Instances can't own the same directory. |
 | `bot` | The slug of the instance's GitHub App, which GitHub makes from the app's name. App names are unique across GitHub and at most 34 characters long, so start them with your organization's name. |
+| `user` | The GitHub username of an instance that uses a token. Every instance has either `bot` or `user`, and no two instances can share an account. |
 | `executable_name` | Optional. The instance's own command, by default `atlantis-<name>`. |
 | `vcs_status_name` | Optional. The name its commit statuses start with, by default `atlantis-<name>`. |
 
@@ -65,7 +69,9 @@ atlantis validate-instances installation.yaml
 Whoever can change this file decides which credentials plan a directory, so require a
 review for it. Instances only use the deployed copy, never the one in a pull request.
 
-### 2. Create a GitHub App for each instance
+### 2. Give each instance a GitHub account
+
+#### With a GitHub App
 
 If you already have an app for an instance, put its credentials in the Secret as shown in
 the last command below, and skip the rest of this step. Otherwise, the instance can
@@ -104,6 +110,26 @@ ignores all events. Then:
 
 The app comes with a webhook to its instance, so don't add webhooks to the repository.
 An instance refuses to start if its key belongs to another app than its `bot`.
+
+#### With a token
+
+1. Create a machine user for the instance, and give it write access to the repository.
+1. Set `user` to its username in the map, instead of `bot`.
+1. Create a [token](access-credentials.md#github-user) for it, and put it in the Secret:
+
+    ```bash
+    kubectl create namespace atlantis-aws-prod
+    kubectl -n atlantis-aws-prod create secret generic atlantis-vcs \
+      --from-literal=ATLANTIS_GH_USER=acme-atlantis-aws-prod \
+      --from-literal=ATLANTIS_GH_TOKEN=... \
+      --from-literal=ATLANTIS_GH_WEBHOOK_SECRET=...
+    ```
+
+1. Add a [webhook](configuring-webhooks.md) to the repository for this instance, with its
+   own URL and secret.
+
+An instance refuses to start if its token belongs to another user than its `user`. Don't
+use a person's account: Atlantis ignores commands from the accounts of all instances.
 
 ### 3. Install each instance
 
@@ -164,7 +190,7 @@ the least privileged credentials and `plan_requirements: [approved]`.
 
 Every instance reports its statuses on every pull request. One that owns nothing in it
 reports success. You can therefore require these checks for each instance, and pin each
-to the instance's app:
+to the instance's app if it has one:
 
 - `atlantis-<name>/plan`
 - `atlantis-<name>/policy_check`
@@ -174,7 +200,7 @@ If you require the apply checks and use `mergeable` as an apply requirement, set
 `--gh-allow-mergeable-bypass-apply` as in the example. Otherwise the pull request waits
 for the apply, and the apply for the pull request.
 
-An app can push commits and set statuses, so also require code owner reviews and dismiss
+An instance's account can push commits and set statuses, so also require code owner reviews and dismiss
 approvals when new commits arrive. Atlantis relies on GitHub to enforce all of this.
 
 ### 5. Try it
@@ -207,7 +233,7 @@ While both run, they don't share locks. Don't plan the same directory with both.
 | `atlantis plan -d <dir>` or `-p <project>` | The instance that owns it acts |
 | `atlantis unlock`, `approve_policies`, `cancel` | Each instance acts on its own locks and plans |
 | `atlantis import -d <dir> ADDRESS ID` | The instance that owns it acts. The shared command needs `-d`, `-w` or `-p` here |
-| `atlantis-<name> <command>` or `@<bot> <command>` | Only that instance acts |
+| `atlantis-<name> <command>` or `@<bot or user> <command>` | Only that instance acts |
 
 An instance with nothing to do doesn't comment. Instances apply at the same time and in
 no particular order. Projects that must be applied in order belong to the same instance.
@@ -222,7 +248,7 @@ directory to another instance:
    that's done, because two instances could own it in between.
 1. Comment `atlantis plan -d <dir>` on the pull requests that change it.
 
-To add an instance, first create its app and install it, then upgrade the others. Until
+To add an instance, first create its account and install it, then upgrade the others. Until
 it's running, its directories aren't planned and automerge waits for its statuses. To
 remove one, take it out of the map, upgrade the others, and then uninstall it. Also
 remove its required checks from the repository.
@@ -232,8 +258,9 @@ remove its required checks from the repository.
 | Problem | Cause |
 | --- | --- |
 | The server stops with `the GitHub App key belongs to …` | The key is of another app, or `bot` isn't the app's slug. The slug is at the end of the app's URL, `github.com/apps/<slug>`. |
-| The server stops with `federation mode needs a GitHub App` | `ATLANTIS_GH_USER` is still set next to the app's credentials, or isn't the instance's `bot`. |
+| The server stops with `the GitHub token belongs to …` | The token is of another user than `user` in the map. |
+| The server stops with `… so it needs a GitHub App` | The instance has a `bot` in the map, but `ATLANTIS_GH_USER` is still set next to the app's credentials, or isn't the `bot`. For a token, set `user` in the map instead. |
 | `atlantis plan` gets no reply | `shared_command` isn't set, or nothing in the pull request needs planning. The commit statuses say what each instance did. |
 | `instance not found` | No project in `atlantis.yaml` has the name given with `-p`. |
-| A pull request isn't merged automatically | A status of some instance is missing or not successful, or an instance's app didn't set it. |
-| A check of one instance never appears | That instance was down when the pull request changed, or its app isn't installed on the repository. Comment `atlantis-<name> plan` once it's up. |
+| A pull request isn't merged automatically | A status of some instance is missing or not successful, or an account other than the instance's set it. |
+| A check of one instance never appears | That instance was down when the pull request changed, its app isn't installed on the repository, or its webhook is missing. Comment `atlantis-<name> plan` once it's up. |

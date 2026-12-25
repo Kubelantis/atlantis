@@ -29,6 +29,7 @@ default_instance: main
 instances:
   main: { bot: octoapp }
   gcp:  { owned_dirs: ['^gcp/'], bot: atlantis-gcp }
+  aws:  { owned_dirs: ['^aws/'], user: Octouser }
 `
 
 func writeInstallationMap(t *testing.T, content string) string {
@@ -74,10 +75,13 @@ func TestNewFederationScope_Invalid(t *testing.T) {
 		"map without instance":   {UserConfig{InstanceConfig: file, GithubAppID: 1}, "", "needs instance"},
 		"instance without map":   {UserConfig{GithubAppID: 1}, "gcp", "--instance-config isn't"},
 		"missing map":            {UserConfig{InstanceConfig: file + "x", GithubAppID: 1}, "gcp", "reading installation map"},
-		"unknown instance":       {UserConfig{InstanceConfig: file, GithubAppID: 1}, "aws", "not in the installation map"},
+		"unknown instance":       {UserConfig{InstanceConfig: file, GithubAppID: 1}, "azure", "not in the installation map"},
 		"other VCS":              {UserConfig{InstanceConfig: file, GithubAppID: 1, GitlabUser: "u"}, "gcp", "GitHub only"},
 		"GitHub token":           {UserConfig{InstanceConfig: file, GithubUser: "someone"}, "gcp", "needs a GitHub App"},
 		"another instance's bot": {UserConfig{InstanceConfig: file, GithubUser: "octoapp"}, "gcp", "needs a GitHub App"},
+		"user without a token":   {UserConfig{InstanceConfig: file}, "aws", "set --gh-user=octouser"},
+		"another user":           {UserConfig{InstanceConfig: file, GithubUser: "someone"}, "aws", "set --gh-user=octouser"},
+		"app instead of user":    {UserConfig{InstanceConfig: file, GithubAppID: 1}, "aws", "remove --gh-app-id"},
 		"no credentials":         {UserConfig{InstanceConfig: file}, "gcp", "needs a GitHub App"},
 		"app and token":          {UserConfig{InstanceConfig: file, GithubUser: "atlantis-gcp", GithubAppID: 1}, "gcp", "needs a GitHub App"},
 		"API":                    {UserConfig{InstanceConfig: file, GithubAppID: 1, APISecret: "s"}, "gcp", "doesn't support the API"},
@@ -115,16 +119,27 @@ func TestCheckFederationIdentity(t *testing.T) {
 	main, err := federation.NewScope(installation, "main")
 	Ok(t, err)
 	app := credentials("")
-	Ok(t, checkFederationIdentity(main, app))
+	Ok(t, checkFederationIdentity(main, app, host))
 	Equals(t, "octoapp", app.AppSlug)
-	Ok(t, checkFederationIdentity(main, credentials("octoapp")))
-	ErrContains(t, "--gh-app-slug", checkFederationIdentity(main, credentials("atlantis-gcp")))
+	Ok(t, checkFederationIdentity(main, credentials("octoapp"), host))
+	ErrContains(t, "--gh-app-slug", checkFederationIdentity(main, credentials("atlantis-gcp"), host))
 
 	gcp, err := federation.NewScope(installation, "gcp")
 	Ok(t, err)
-	ErrContains(t, `belongs to "octoapp"`, checkFederationIdentity(gcp, credentials("")))
-	ErrContains(t, `belongs to "octoapp"`, checkFederationIdentity(gcp, credentials("atlantis-gcp")))
-	ErrContains(t, "needs a GitHub App", checkFederationIdentity(main, &github.UserCredentials{User: "octoapp"}))
+	ErrContains(t, `belongs to "octoapp"`, checkFederationIdentity(gcp, credentials(""), host))
+	ErrContains(t, `belongs to "octoapp"`, checkFederationIdentity(gcp, credentials("atlantis-gcp"), host))
+	ErrContains(t, "needs a GitHub App", checkFederationIdentity(main, &github.UserCredentials{User: "octoapp"}, host))
+
+	aws, err := federation.NewScope(installation, "aws")
+	Ok(t, err)
+	Ok(t, checkFederationIdentity(aws, &github.UserCredentials{User: "octouser", Token: testdata.UserToken}, host))
+	other, err := federation.Parse([]byte(strings.Replace(testInstallationMap, "Octouser", "someone", 1)))
+	Ok(t, err)
+	someone, err := federation.NewScope(other, "aws")
+	Ok(t, err)
+	ErrContains(t, `belongs to "Octouser"`, checkFederationIdentity(someone, &github.UserCredentials{User: "someone", Token: testdata.UserToken}, host))
+	ErrContains(t, "checking the GitHub token", checkFederationIdentity(aws, &github.UserCredentials{User: "octouser", Token: "wrong"}, host))
+	ErrContains(t, "needs a GitHub token", checkFederationIdentity(aws, credentials("octouser"), host))
 }
 
 func TestNewServer_Federation(t *testing.T) {
@@ -168,7 +183,7 @@ func TestNewServer_Federation(t *testing.T) {
 	s, err := newServer("main", app)
 	Ok(t, err)
 	controller := s.VCSEventsController
-	Assert(t, controller.Federation != nil && controller.Federation.Map.IsApp("atlantis-gcp[bot]"), "commands from other instances' apps must be ignored")
+	Assert(t, controller.Federation != nil && controller.Federation.Map.IsInstanceLogin("atlantis-gcp[bot]"), "commands from other instances' apps must be ignored")
 	Assert(t, controller.CommentParser.Parse("atlantis plan", models.Github).Command.IsShared(), "the shared command must be answered")
 	Assert(t, !controller.CommentParser.Parse("@octoapp plan", models.Github).Ignore, "mentions of the instance's app must be answered")
 	Assert(t, controller.CommentParser.Parse("@ plan", models.Github).Ignore, "an empty mention must be ignored")
@@ -189,4 +204,12 @@ func TestNewServer_Federation(t *testing.T) {
 	s.VCSEventsController.Post(w, event)
 	Equals(t, http.StatusBadRequest, w.Code)
 	Assert(t, strings.Contains(w.Body.String(), "not configured to support GitHub"), "events must be ignored: %s", w.Body)
+
+	// With a token, the instance is ready at once.
+	s, err = newServer("aws", UserConfig{GithubUser: "octouser", GithubToken: testdata.UserToken})
+	Ok(t, err)
+	Assert(t, !s.VCSEventsController.CommentParser.Parse("@octouser plan", models.Github).Ignore, "mentions of the instance's user must be answered")
+	Equals(t, []models.VCSHostType{models.Github}, s.VCSEventsController.SupportedVCSHosts)
+	_, err = newServer("aws", UserConfig{GithubUser: "octouser", GithubToken: "wrong"})
+	ErrContains(t, "checking the GitHub token", err)
 }

@@ -1179,7 +1179,7 @@ status are kept there, and give each its own plan and log store location. Instan
 that share them would release each other's locks and delete each other's plans.
 
 Each instance answers to its own command, `atlantis-<name>` unless the map sets
-`executable_name`, and to a mention of its GitHub App, `@<app slug>`. If the map sets
+`executable_name`, and to a mention of its GitHub App or user. If the map sets
 `shared_command`, every instance answers to that too:
 
 - Each instance acts on its own projects, plans and locks, and one with nothing to do
@@ -1190,8 +1190,8 @@ Each instance answers to its own command, `atlantis-<name>` unless the map sets
 - Command permissions are checked by each instance, so a user who isn't allowed to run
   a command gets a reply from each instance that refuses it.
 
-The `run` alias isn't accepted, and instances ignore comments written by the GitHub App
-of any instance in the map.
+The `run` alias isn't accepted, and instances ignore comments written by the GitHub
+account of any instance in the map.
 
 In federation mode the installation map sets the instance's command and commit status
 name, so `--executable-name` and `--vcs-status-name` aren't needed. Every instance

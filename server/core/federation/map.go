@@ -31,6 +31,9 @@ var (
 	// nameRegex restricts instance names, bots and commands to what is valid
 	// both as a GitHub App slug and as the first word of a comment.
 	nameRegex = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	// userRegex accepts GitHub usernames, including those of enterprise managed
+	// users, which end in _<short code>.
+	userRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	// statusNameRegex excludes "/", which separates a commit status name from
 	// the command it reports on.
 	statusNameRegex = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -48,6 +51,7 @@ type rawMap struct {
 type rawInstance struct {
 	OwnedDirs      []string `yaml:"owned_dirs"`
 	Bot            string   `yaml:"bot"`
+	User           string   `yaml:"user"`
 	Address        string   `yaml:"address"`
 	ExecutableName string   `yaml:"executable_name"`
 	VCSStatusName  string   `yaml:"vcs_status_name"`
@@ -56,8 +60,12 @@ type rawInstance struct {
 // Instance is one validated entry of the installation map.
 type Instance struct {
 	Name string
-	// Bot is the slug of the instance's GitHub App, without "[bot]".
+	// Bot is the slug of the instance's GitHub App, without "[bot]". It's
+	// empty if the instance uses a token.
 	Bot string
+	// User is the GitHub user the instance's token belongs to, in lowercase.
+	// It's empty if the instance has a GitHub App.
+	User string
 	// Command is the instance's own command, "atlantis-<name>" by default.
 	Command string
 	// StatusName is the instance's commit status name, "atlantis-<name>" by
@@ -70,6 +78,29 @@ type Instance struct {
 	OwnedDirs []string
 
 	patterns []*regexp.Regexp
+}
+
+// Account returns the name that mentions the instance: its app's slug or its
+// user.
+func (i Instance) Account() string {
+	if i.User != "" {
+		return i.User
+	}
+	return i.Bot
+}
+
+// Login returns the login GitHub shows for what the instance does.
+func (i Instance) Login() string {
+	if i.User != "" {
+		return i.User
+	}
+	return i.Bot + "[bot]"
+}
+
+// HasLogin reports whether login is the instance's. Only apps have the [bot]
+// suffix, so a user named like an app doesn't count, nor the reverse.
+func (i Instance) HasLogin(login string) bool {
+	return strings.EqualFold(login, i.Login())
 }
 
 // Map is the validated installation map.
@@ -157,6 +188,7 @@ func (r rawInstance) validate(name string, isDefault bool) (Instance, []error) {
 	instance := Instance{
 		Name:       name,
 		Bot:        NormalizeBot(r.Bot),
+		User:       strings.ToLower(strings.TrimSpace(r.User)),
 		Command:    r.ExecutableName,
 		StatusName: r.VCSStatusName,
 		Address:    r.Address,
@@ -173,10 +205,15 @@ func (r rawInstance) validate(name string, isDefault bool) (Instance, []error) {
 	if !nameRegex.MatchString(name) {
 		errs = append(errs, errors.New("name must be lowercase letters, digits and single hyphens"))
 	}
-	if r.Bot == "" {
-		errs = append(errs, errors.New("bot is required"))
-	} else if !nameRegex.MatchString(instance.Bot) {
+	switch {
+	case r.Bot == "" && r.User == "":
+		errs = append(errs, errors.New("bot is required, or user for an instance with a token"))
+	case r.Bot != "" && r.User != "":
+		errs = append(errs, errors.New("bot and user can't both be set: an instance has a GitHub App or a token"))
+	case r.Bot != "" && !nameRegex.MatchString(instance.Bot):
 		errs = append(errs, fmt.Errorf("bot %q is not a GitHub App slug", r.Bot))
+	case r.User != "" && !userRegex.MatchString(instance.User):
+		errs = append(errs, fmt.Errorf("user %q is not a GitHub username", r.User))
 	}
 	if r.ExecutableName != "" {
 		if err := validateCommand(r.ExecutableName); err != nil {
@@ -236,7 +273,9 @@ func (m *Map) checkUnique(names []string) []error {
 		name  string
 		value func(Instance) string
 	}{
-		{"bot", func(i Instance) string { return i.Bot }},
+		// Also when one is an app and the other a user: the same mention would
+		// reach both.
+		{"bot or user", Instance.Account},
 		{"command", func(i Instance) string { return i.Command }},
 		// GitHub treats status contexts that differ only by case as the same.
 		{"commit status name", func(i Instance) string { return strings.ToLower(i.StatusName) }},
@@ -287,21 +326,20 @@ func (m *Map) Instance(name string) (Instance, bool) {
 }
 
 // IsCommand reports whether word invokes one instance only, by its command or
-// by mentioning its app.
+// by mentioning its account.
 func (m *Map) IsCommand(word string) bool {
 	for _, instance := range m.instances {
-		if word == instance.Command || word == "@"+instance.Bot {
+		if word == instance.Command || word == "@"+instance.Account() {
 			return true
 		}
 	}
 	return false
 }
 
-// IsApp reports whether login belongs to the GitHub App of an instance. Users
-// can't have the [bot] suffix, so a user named like an app doesn't count.
-func (m *Map) IsApp(login string) bool {
+// IsInstanceLogin reports whether login is the GitHub account of an instance.
+func (m *Map) IsInstanceLogin(login string) bool {
 	for _, instance := range m.instances {
-		if strings.EqualFold(login, instance.Bot+"[bot]") {
+		if instance.HasLogin(login) {
 			return true
 		}
 	}

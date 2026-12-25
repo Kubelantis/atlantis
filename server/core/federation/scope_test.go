@@ -35,3 +35,16 @@ func TestScope(t *testing.T) {
 	Ok(t, gcp.CheckApp("atlantis-gcp[bot]"))
 	ErrEquals(t, `the GitHub App key belongs to "atlantis-default", but the bot of instance "gcp" is "atlantis-gcp"`, gcp.CheckApp("atlantis-default"))
 }
+
+func TestScope_CheckUser(t *testing.T) {
+	m, err := federation.Parse([]byte("default_instance: a\ninstances:\n  a: { user: Acme-Bot }\n  b: { bot: acme-app, owned_dirs: ['^b/'] }\n"))
+	Ok(t, err)
+	a, err := federation.NewScope(m, "a")
+	Ok(t, err)
+	Ok(t, a.CheckUser("acme-bot"))
+	Ok(t, a.CheckUser("Acme-Bot"))
+	ErrEquals(t, `the GitHub token belongs to "someone", but the user of instance "a" is "acme-bot"`, a.CheckUser("someone"))
+	b, err := federation.NewScope(m, "b")
+	Ok(t, err)
+	Assert(t, b.CheckUser("acme-app") != nil, "a user isn't the app of the same name")
+}

@@ -707,11 +707,11 @@ func (e *VCSEventsController) handleCommentEvent(logger logging.SimpleLogging, b
 	)
 
 	// An instance that could command the others would act with their
-	// credentials, so none takes commands from an instance's app.
-	if e.Federation != nil && e.Federation.Map.IsApp(user.Username) {
-		logger.Debug("ignoring comment by instance app %q", user.Username)
+	// credentials, so none takes commands from an instance's account.
+	if e.Federation != nil && e.Federation.Map.IsInstanceLogin(user.Username) {
+		logger.Debug("ignoring comment by instance account %q", user.Username)
 		return HTTPResponse{
-			body: "Ignoring comment by an instance's app",
+			body: "Ignoring comment by an instance's account",
 		}
 	}
 

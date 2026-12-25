@@ -5,8 +5,8 @@ Atlantis is running with {{ .Values.replicaCount }} replicas coordinated through
 
 {{- with .Values.federation.instance }}
 This is instance {{ . | quote }} of a federation mode installation. Give every instance its own
-namespace, GitHub App and plan store location, and the same installation map.
-If it has no GitHub App yet, create one at {{ $.Values.atlantisUrl }}/github-app/setup.
+namespace, GitHub App or token, and plan store location, and the same installation map.
+If it needs a GitHub App and has none yet, create it at {{ $.Values.atlantisUrl }}/github-app/setup.
 {{- else }}
 Point your VCS webhook at {{ .Values.atlantisUrl }}/events.
 {{- end }}

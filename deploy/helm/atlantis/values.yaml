@@ -48,7 +48,7 @@ repoConfig: |
 
 # Federation mode: several instances serve one repository, and each acts only on
 # the directories it owns. Install each instance as its own release in its own
-# namespace, with its own GitHub App and plan store location. See
+# namespace, with its own GitHub App or token, and plan store location. See
 # runatlantis.io/docs/federation-mode.md.
 federation:
   # -- This release's entry in the installation map. Turns federation mode on.

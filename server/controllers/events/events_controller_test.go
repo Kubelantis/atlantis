@@ -419,13 +419,13 @@ func TestPost_GithubCommentSuccess(t *testing.T) {
 	cr.VerifyWasCalledOnce().RunCommentCommand(baseRepo, nil, nil, user, 1, &cmd)
 }
 
-// Neither this instance nor any other takes commands from an instance's app.
+// Neither this instance nor any other takes commands from an instance's account.
 func TestPost_GithubCommentByInstanceApp(t *testing.T) {
-	installation, err := federation.Parse([]byte("default_instance: a\ninstances:\n  a: { bot: app-a }\n  b: { bot: app-b, owned_dirs: ['^b/'] }\n"))
+	installation, err := federation.Parse([]byte("default_instance: a\ninstances:\n  a: { bot: app-a }\n  b: { bot: app-b, owned_dirs: ['^b/'] }\n  c: { user: user-c, owned_dirs: ['^c/'] }\n"))
 	Ok(t, err)
 	scope, err := federation.NewScope(installation, "a")
 	Ok(t, err)
-	for login, ignored := range map[string]bool{"app-a[bot]": true, "app-b[bot]": true, "app-b": false, "dependabot[bot]": false} {
+	for login, ignored := range map[string]bool{"app-a[bot]": true, "app-b[bot]": true, "app-b": false, "User-C": true, "user-c[bot]": false, "dependabot[bot]": false} {
 		t.Run(login, func(t *testing.T) {
 			e, v, _, _, p, cr, _, vcsClient, cp := setup(t)
 			e.Federation = scope
@@ -443,7 +443,7 @@ func TestPost_GithubCommentByInstanceApp(t *testing.T) {
 			times := 1
 			if ignored {
 				times = 0
-				ResponseContains(t, w, http.StatusOK, "Ignoring comment by an instance's app")
+				ResponseContains(t, w, http.StatusOK, "Ignoring comment by an instance's account")
 			}
 			cr.VerifyWasCalled(Times(times)).RunCommentCommand(models.Repo{}, nil, nil, user, 1, &cmd)
 			vcsClient.VerifyWasCalled(Times(times)).ReactToComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[int64](), Any[string]())

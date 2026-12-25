@@ -39,8 +39,12 @@ func newFederationScope(userConfig UserConfig, globalCfg valid.GlobalCfg) (*fede
 	if userConfig.GitlabUser != "" || userConfig.BitbucketUser != "" || userConfig.AzureDevopsUser != "" || userConfig.GiteaUser != "" {
 		return nil, errors.New("federation mode supports GitHub only: remove the credentials for other VCS hosts")
 	}
-	if !federationSetupOnly(scope, userConfig) && (userConfig.GithubUser != "" || userConfig.GithubAppID == 0) {
-		return nil, fmt.Errorf("federation mode needs a GitHub App: set --gh-app-id and its key, and remove --gh-user. To create the app, set only --gh-user=%s and a placeholder --gh-token, and open /github-app/setup", scope.Instance.Bot)
+	if user := scope.Instance.User; user != "" {
+		if userConfig.GithubAppID != 0 || !scope.Instance.HasLogin(userConfig.GithubUser) {
+			return nil, fmt.Errorf("instance %q has a user in the installation map: set --gh-user=%s and its token, and remove --gh-app-id. For a GitHub App, set bot instead of user in the map", scope.Instance.Name, user)
+		}
+	} else if !federationSetupOnly(scope, userConfig) && (userConfig.GithubUser != "" || userConfig.GithubAppID == 0) {
+		return nil, fmt.Errorf("instance %q has a bot in the installation map, so it needs a GitHub App: set --gh-app-id and its key, and remove --gh-user. For a token, set user instead of bot in the map. To create the app, set only --gh-user=%s and a placeholder --gh-token, and open /github-app/setup", scope.Instance.Name, scope.Instance.Bot)
 	}
 	if userConfig.APISecret != "" || userConfig.EnableDriftDetection {
 		return nil, errors.New("federation mode doesn't support the API yet: remove --api-secret and --enable-drift-detection")
@@ -75,17 +79,29 @@ func newFederationScope(userConfig UserConfig, globalCfg valid.GlobalCfg) (*fede
 // GitHub App: it has no app, and its bot as a placeholder user. It must not
 // act on events, even if the token turns out to be real.
 func federationSetupOnly(scope *federation.Scope, userConfig UserConfig) bool {
-	return scope != nil && userConfig.GithubAppID == 0 && userConfig.GithubUser != "" &&
+	return scope != nil && scope.Instance.Bot != "" && userConfig.GithubAppID == 0 && userConfig.GithubUser != "" &&
 		federation.NormalizeBot(userConfig.GithubUser) == scope.Instance.Bot
 }
 
-// checkFederationIdentity asks GitHub which app this server's key belongs to,
-// and returns an error unless it's the bot of the server's instance. It then
-// sets the app slug in the credentials, which is optional configuration.
-func checkFederationIdentity(scope *federation.Scope, credentials github.Credentials) error {
+// checkFederationIdentity asks GitHub which app or user this server's
+// credentials belong to, and returns an error unless it's the bot or user of
+// the server's instance. For an app, it then sets the slug in the credentials,
+// which is optional configuration.
+func checkFederationIdentity(scope *federation.Scope, credentials github.Credentials, hostname string) error {
+	if scope.Instance.User != "" {
+		user, ok := credentials.(*github.UserCredentials)
+		if !ok {
+			return errors.New("the instance has a user in the installation map, so it needs a GitHub token")
+		}
+		login, err := user.LoginFromToken(context.Background(), hostname)
+		if err != nil {
+			return fmt.Errorf("checking the GitHub token of instance %q: %w", scope.Instance.Name, err)
+		}
+		return scope.CheckUser(login)
+	}
 	app, ok := credentials.(*github.AppCredentials)
 	if !ok {
-		return errors.New("federation mode needs a GitHub App")
+		return errors.New("the instance has a bot in the installation map, so it needs a GitHub App")
 	}
 	slug, err := app.SlugFromKey(context.Background())
 	if err != nil {
