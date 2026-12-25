@@ -5,7 +5,9 @@ package server
 
 import (
 	"crypto/tls"
+	"html"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +53,14 @@ func TestNewFederationScope(t *testing.T) {
 	Ok(t, err)
 	Equals(t, "gcp", scope.Instance.Name)
 	Assert(t, scope.Owns("gcp/network"), "gcp owns its directories")
+	Assert(t, !federationSetupOnly(scope, UserConfig{GithubAppID: 1}), "an instance with an app is ready")
+
+	for _, user := range []string{"atlantis-gcp", "atlantis-gcp[bot]"} {
+		setup := UserConfig{InstanceConfig: writeInstallationMap(t, testInstallationMap), GithubUser: user}
+		scope, err = newFederationScope(setup, valid.GlobalCfg{Instance: "gcp"})
+		Ok(t, err)
+		Assert(t, federationSetupOnly(scope, setup), "the bot as a placeholder user lets the app be created")
+	}
 }
 
 func TestNewFederationScope_Invalid(t *testing.T) {
@@ -61,21 +71,23 @@ func TestNewFederationScope_Invalid(t *testing.T) {
 		instance   string
 		err        string
 	}{
-		"map without instance": {UserConfig{InstanceConfig: file, GithubAppID: 1}, "", "needs instance"},
-		"instance without map": {UserConfig{GithubAppID: 1}, "gcp", "--instance-config isn't"},
-		"missing map":          {UserConfig{InstanceConfig: file + "x", GithubAppID: 1}, "gcp", "reading installation map"},
-		"unknown instance":     {UserConfig{InstanceConfig: file, GithubAppID: 1}, "aws", "not in the installation map"},
-		"other VCS":            {UserConfig{InstanceConfig: file, GithubAppID: 1, GitlabUser: "u"}, "gcp", "GitHub only"},
-		"GitHub token":         {UserConfig{InstanceConfig: file, GithubUser: "atlantis-gcp"}, "gcp", "needs a GitHub App"},
-		"app and token":        {UserConfig{InstanceConfig: file, GithubUser: "u", GithubAppID: 1}, "gcp", "needs a GitHub App"},
-		"API":                  {UserConfig{InstanceConfig: file, GithubAppID: 1, APISecret: "s"}, "gcp", "doesn't support the API"},
-		"drift detection":      {UserConfig{InstanceConfig: file, GithubAppID: 1, EnableDriftDetection: true}, "gcp", "doesn't support the API"},
-		"silenced no plans":    {UserConfig{InstanceConfig: file, GithubAppID: 1, SilenceVCSStatusNoPlans: true}, "gcp", "needs every commit status"},
-		"silenced no projects": {UserConfig{InstanceConfig: file, GithubAppID: 1, SilenceVCSStatusNoProjects: true}, "gcp", "needs every commit status"},
-		"other status name":    {UserConfig{InstanceConfig: file, GithubAppID: 1, VCSStatusName: "tf"}, "gcp", "--vcs-status-name"},
-		"other command":        {UserConfig{InstanceConfig: file, GithubAppID: 1, ExecutableName: "tf"}, "gcp", "--executable-name"},
-		"ignored instance":     {UserConfig{InstanceConfig: file, GithubAppID: 1, IgnoreVCSStatusNames: "x, atlantis-main"}, "gcp", `status name of instance "main"`},
-		"private instance":     {UserConfig{InstanceConfig: private, GithubAppID: 1}, "main", "isn't supported yet"},
+		"map without instance":   {UserConfig{InstanceConfig: file, GithubAppID: 1}, "", "needs instance"},
+		"instance without map":   {UserConfig{GithubAppID: 1}, "gcp", "--instance-config isn't"},
+		"missing map":            {UserConfig{InstanceConfig: file + "x", GithubAppID: 1}, "gcp", "reading installation map"},
+		"unknown instance":       {UserConfig{InstanceConfig: file, GithubAppID: 1}, "aws", "not in the installation map"},
+		"other VCS":              {UserConfig{InstanceConfig: file, GithubAppID: 1, GitlabUser: "u"}, "gcp", "GitHub only"},
+		"GitHub token":           {UserConfig{InstanceConfig: file, GithubUser: "someone"}, "gcp", "needs a GitHub App"},
+		"another instance's bot": {UserConfig{InstanceConfig: file, GithubUser: "octoapp"}, "gcp", "needs a GitHub App"},
+		"no credentials":         {UserConfig{InstanceConfig: file}, "gcp", "needs a GitHub App"},
+		"app and token":          {UserConfig{InstanceConfig: file, GithubUser: "atlantis-gcp", GithubAppID: 1}, "gcp", "needs a GitHub App"},
+		"API":                    {UserConfig{InstanceConfig: file, GithubAppID: 1, APISecret: "s"}, "gcp", "doesn't support the API"},
+		"drift detection":        {UserConfig{InstanceConfig: file, GithubAppID: 1, EnableDriftDetection: true}, "gcp", "doesn't support the API"},
+		"silenced no plans":      {UserConfig{InstanceConfig: file, GithubAppID: 1, SilenceVCSStatusNoPlans: true}, "gcp", "needs every commit status"},
+		"silenced no projects":   {UserConfig{InstanceConfig: file, GithubAppID: 1, SilenceVCSStatusNoProjects: true}, "gcp", "needs every commit status"},
+		"other status name":      {UserConfig{InstanceConfig: file, GithubAppID: 1, VCSStatusName: "tf"}, "gcp", "--vcs-status-name"},
+		"other command":          {UserConfig{InstanceConfig: file, GithubAppID: 1, ExecutableName: "tf"}, "gcp", "--executable-name"},
+		"ignored instance":       {UserConfig{InstanceConfig: file, GithubAppID: 1, IgnoreVCSStatusNames: "x, atlantis-main"}, "gcp", `status name of instance "main"`},
+		"private instance":       {UserConfig{InstanceConfig: private, GithubAppID: 1}, "main", "isn't supported yet"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -128,7 +140,7 @@ func TestNewServer_Federation(t *testing.T) {
 	host, err := testdata.GithubAppTestServer(t)
 	Ok(t, err)
 
-	newServer := func(instance string) (*Server, error) {
+	newServer := func(instance string, credentials UserConfig) (*Server, error) {
 		repoConfig := filepath.Join(t.TempDir(), "repos.yaml")
 		Ok(t, os.WriteFile(repoConfig, []byte("instance: "+instance+"\n"), 0o600))
 		return NewServer(UserConfig{
@@ -138,8 +150,10 @@ func TestNewServer_Federation(t *testing.T) {
 			KubernetesIdentity:  "atlantis-0",
 			ClusterAddress:      "http://127.0.0.1:4142",
 			GithubHostname:      host,
-			GithubAppID:         1,
-			GithubAppKey:        testdata.PrivateKey,
+			GithubAppID:         credentials.GithubAppID,
+			GithubAppKey:        credentials.GithubAppKey,
+			GithubUser:          credentials.GithubUser,
+			GithubToken:         credentials.GithubToken,
 			WriteGitCreds:       true,
 			AllowCommands:       "plan",
 			RepoConfig:          repoConfig,
@@ -150,7 +164,8 @@ func TestNewServer_Federation(t *testing.T) {
 		})
 	}
 
-	s, err := newServer("main")
+	app := UserConfig{GithubAppID: 1, GithubAppKey: testdata.PrivateKey}
+	s, err := newServer("main", app)
 	Ok(t, err)
 	controller := s.VCSEventsController
 	Assert(t, controller.Federation != nil && controller.Federation.Map.IsApp("atlantis-gcp[bot]"), "commands from other instances' apps must be ignored")
@@ -158,6 +173,20 @@ func TestNewServer_Federation(t *testing.T) {
 	Assert(t, !controller.CommentParser.Parse("@octoapp plan", models.Github).Ignore, "mentions of the instance's app must be answered")
 	Assert(t, controller.CommentParser.Parse("@ plan", models.Github).Ignore, "an empty mention must be ignored")
 
-	_, err = newServer("gcp")
+	_, err = newServer("gcp", app)
 	ErrContains(t, `belongs to "octoapp"`, err)
+
+	// Until its app exists, an instance only offers the page to create it.
+	s, err = newServer("gcp", UserConfig{GithubUser: "atlantis-gcp", GithubToken: "placeholder"})
+	Ok(t, err)
+	w := httptest.NewRecorder()
+	s.GithubAppController.New(w, httptest.NewRequest(http.MethodGet, "/github-app/setup", nil))
+	Equals(t, http.StatusOK, w.Code)
+	Assert(t, strings.Contains(html.UnescapeString(w.Body.String()), `"name": "atlantis-gcp"`), "the app must get the name of the bot: %s", w.Body)
+	event := httptest.NewRequest(http.MethodPost, "/events", strings.NewReader("{}"))
+	event.Header.Set("X-Github-Event", "issue_comment")
+	w = httptest.NewRecorder()
+	s.VCSEventsController.Post(w, event)
+	Equals(t, http.StatusBadRequest, w.Code)
+	Assert(t, strings.Contains(w.Body.String(), "not configured to support GitHub"), "events must be ignored: %s", w.Body)
 }

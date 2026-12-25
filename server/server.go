@@ -279,7 +279,14 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		if federationScope != nil {
 			githubConfig.OtherInstances = federationScope.OtherStatusNames()
 		}
-		supportedVCSHosts = append(supportedVCSHosts, models.Github)
+		setupOnly := federationSetupOnly(federationScope, userConfig)
+		if setupOnly {
+			// Not nil, which the server rejects as missing.
+			supportedVCSHosts = []models.VCSHostType{}
+			logger.Warn("instance %q has no GitHub App yet, so it ignores all events: create the app at %s/github-app/setup, then set --gh-app-id and its key", federationScope.Instance.Name, strings.TrimSuffix(userConfig.AtlantisURL, "/"))
+		} else {
+			supportedVCSHosts = append(supportedVCSHosts, models.Github)
+		}
 		if userConfig.GithubUser != "" {
 			githubCredentials = &github.UserCredentials{
 				User:      userConfig.GithubUser,
@@ -309,7 +316,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			}
 			githubAppEnabled = true
 		}
-		if federationScope != nil {
+		if federationScope != nil && !setupOnly {
 			if err := checkFederationIdentity(federationScope, githubCredentials); err != nil {
 				return nil, err
 			}
@@ -1201,6 +1208,10 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		GithubSetupComplete: githubAppEnabled,
 		GithubHostname:      userConfig.GithubHostname,
 		GithubOrg:           userConfig.GithubOrg,
+	}
+	if federationScope != nil {
+		// The app's slug, which GitHub makes from its name, must be the bot.
+		githubAppController.AppName = federationScope.Instance.Bot
 	}
 
 	server := &Server{

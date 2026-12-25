@@ -84,6 +84,13 @@ spec:
               value: {{ .Values.repoAllowlist | quote }}
             - name: ATLANTIS_REPO_CONFIG
               value: /etc/atlantis/repos.yaml
+            {{- if .Values.federation.instance }}
+            - name: ATLANTIS_INSTANCE_CONFIG
+              value: /etc/atlantis/installation.yaml
+            # Required with a GitHub App, which every instance has.
+            - name: ATLANTIS_WRITE_GIT_CREDS
+              value: "true"
+            {{- end }}
             - name: ATLANTIS_DATA_DIR
               value: /atlantis-data
             - name: ATLANTIS_LOG_LEVEL

@@ -1170,7 +1170,7 @@ repository first.
 :::
 
 Path to the installation map, the file that says which directories each
-instance owns in federation mode. It requires `instance` in the
+instance owns in [federation mode](federation-mode.md). It requires `instance` in the
 [server-side repo config](server-side-repo-config.md#top-level-keys).
 Check the file with `atlantis validate-instances <file>`.
 

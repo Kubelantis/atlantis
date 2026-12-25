@@ -97,6 +97,9 @@ To install:
 Atlantis should be up and running in minutes! See [Next Steps](#next-steps) for
 what to do next.
 
+To serve one repository with several Atlantis servers, each with its own cloud
+credentials, see [Federation Mode](federation-mode.md).
+
 ### Kubernetes Manifests
 
 If you'd like to use a raw Kubernetes manifest, we offer either a

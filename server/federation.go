@@ -39,8 +39,8 @@ func newFederationScope(userConfig UserConfig, globalCfg valid.GlobalCfg) (*fede
 	if userConfig.GitlabUser != "" || userConfig.BitbucketUser != "" || userConfig.AzureDevopsUser != "" || userConfig.GiteaUser != "" {
 		return nil, errors.New("federation mode supports GitHub only: remove the credentials for other VCS hosts")
 	}
-	if userConfig.GithubUser != "" || userConfig.GithubAppID == 0 {
-		return nil, errors.New("federation mode needs a GitHub App: set --gh-app-id and its key, and remove --gh-user")
+	if !federationSetupOnly(scope, userConfig) && (userConfig.GithubUser != "" || userConfig.GithubAppID == 0) {
+		return nil, fmt.Errorf("federation mode needs a GitHub App: set --gh-app-id and its key, and remove --gh-user. To create the app, set only --gh-user=%s and a placeholder --gh-token, and open /github-app/setup", scope.Instance.Bot)
 	}
 	if userConfig.APISecret != "" || userConfig.EnableDriftDetection {
 		return nil, errors.New("federation mode doesn't support the API yet: remove --api-secret and --enable-drift-detection")
@@ -69,6 +69,14 @@ func newFederationScope(userConfig UserConfig, globalCfg valid.GlobalCfg) (*fede
 		}
 	}
 	return scope, nil
+}
+
+// federationSetupOnly reports whether a new instance runs only to create its
+// GitHub App: it has no app, and its bot as a placeholder user. It must not
+// act on events, even if the token turns out to be real.
+func federationSetupOnly(scope *federation.Scope, userConfig UserConfig) bool {
+	return scope != nil && userConfig.GithubAppID == 0 && userConfig.GithubUser != "" &&
+		federation.NormalizeBot(userConfig.GithubUser) == scope.Instance.Bot
 }
 
 // checkFederationIdentity asks GitHub which app this server's key belongs to,

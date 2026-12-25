@@ -3,7 +3,13 @@ Atlantis is running with {{ .Values.replicaCount }} replicas coordinated through
   kubectl -n {{ .Release.Namespace }} get leases -l app.kubernetes.io/managed-by=atlantis
   kubectl -n {{ .Release.Namespace }} get pullstatuses
 
+{{- with .Values.federation.instance }}
+This is instance {{ . | quote }} of a federation mode installation. Give every instance its own
+namespace, GitHub App and plan store location, and the same installation map.
+If it has no GitHub App yet, create one at {{ $.Values.atlantisUrl }}/github-app/setup.
+{{- else }}
 Point your VCS webhook at {{ .Values.atlantisUrl }}/events.
+{{- end }}
 {{- if not .Values.planRisk.enabled }}
 
 Plan risk scoring is off. Enable it with --set planRisk.enabled=true and ATLANTIS_TYPESAFE_API_KEY in {{ .Values.vcsSecretName }}.

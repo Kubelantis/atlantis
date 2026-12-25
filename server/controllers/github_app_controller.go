@@ -21,6 +21,9 @@ type GithubAppController struct {
 	GithubSetupComplete bool
 	GithubHostname      string `validate:"required"`
 	GithubOrg           string
+	// AppName is the name to propose for the new app. By default, it's made
+	// from the host of AtlantisURL.
+	AppName string
 }
 
 type githubWebhook struct {
@@ -96,8 +99,12 @@ func (g *GithubAppController) New(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
+	name := g.AppName
+	if name == "" {
+		name = fmt.Sprintf("Atlantis for %s", g.AtlantisURL.Hostname())
+	}
 	manifest := &githubAppRequest{
-		Name:        fmt.Sprintf("Atlantis for %s", g.AtlantisURL.Hostname()),
+		Name:        name,
 		Description: fmt.Sprintf("Terraform Pull Request Automation at %s", g.AtlantisURL),
 		URL:         g.AtlantisURL.String(),
 		RedirectURL: fmt.Sprintf("%s/github-app/exchange-code", g.AtlantisURL),
