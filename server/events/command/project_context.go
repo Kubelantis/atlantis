@@ -288,20 +288,23 @@ func getProjectIdentifier(relRepoDir string, projectName string) string {
 
 // PolicyCleared returns whether all policies are passing or not.
 func (p ProjectContext) PolicyCleared() bool {
-	passing := true
-	for _, psStatus := range p.ProjectPolicyStatus {
-		if psStatus.Passed {
+	return PoliciesCleared(p.ProjectPolicyStatus, p.PolicySets)
+}
+
+// PoliciesCleared returns whether every configured policy set in statuses is
+// passing or has enough approvals.
+func PoliciesCleared(statuses []models.PolicySetStatus, policySets valid.PolicySets) bool {
+	for _, status := range statuses {
+		if status.Passed {
 			continue
 		}
-		for _, psCfg := range p.PolicySets.PolicySets {
-			if psStatus.PolicySetName == psCfg.Name {
-				if psStatus.GetCurApprovals() < psCfg.ApproveCount {
-					passing = false
-				}
+		for _, policySet := range policySets.PolicySets {
+			if status.PolicySetName == policySet.Name && status.GetCurApprovals() < policySet.ApproveCount {
+				return false
 			}
 		}
 	}
-	return passing
+	return true
 }
 
 // Ctx returns the trace context of this project command, or context.Background().

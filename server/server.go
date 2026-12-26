@@ -915,6 +915,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.SilenceVCSStatusNoProjects,
 		userConfig.QuietPolicyChecks,
 	)
+	policyCheckCommandRunner.PolicySets = globalCfg.PolicySets
 
 	planCommandRunner := events.NewPlanCommandRunner(
 		userConfig.SilenceVCSStatusNoPlans,
@@ -975,6 +976,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		vcsClient,
 	)
 	approvePoliciesCommandRunner.FederationMode = federationScope != nil
+	approvePoliciesCommandRunner.PolicySets = globalCfg.PolicySets
 
 	unlockCommandRunner := events.NewUnlockCommandRunner(
 		deleteLockCommand,
@@ -1138,6 +1140,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		CommitStatusUpdater:             commitStatusUpdater,
 		PullReqStatusFetcher:            pullReqStatusFetcher,
 		PullStatusFetcher:               database,
+		PolicySets:                      globalCfg.PolicySets,
 		LivePullHeadFetcher:             livePullHeadFetcher,
 		ClosedPulls:                     closedPulls,
 		SilenceVCSStatusNoProjects:      userConfig.SilenceVCSStatusNoProjects,

@@ -1,6 +1,8 @@
 package db
 
 import (
+	"slices"
+
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
 )
@@ -40,13 +42,20 @@ func MergePullResults(curr *models.PullStatus, pull models.PullRequest, newResul
 			if res.Workspace != proj.Workspace || res.RepoRelDir != proj.RepoRelDir || res.ProjectName != proj.ProjectName {
 				continue
 			}
-			proj.Status = res.PlanStatus()
+			// An apply never runs after a failed policy check, so if one is
+			// refused the policy check is still what failed.
+			if status := res.PlanStatus(); status != models.ErroredApplyStatus || proj.Status != models.ErroredPolicyCheckStatus {
+				proj.Status = status
+			}
 			if len(proj.PolicyStatus) > 0 {
-				for j, oldPolicySet := range proj.PolicyStatus {
-					for _, newPolicySet := range res.PolicyStatus() {
-						if oldPolicySet.PolicySetName == newPolicySet.PolicySetName {
-							proj.PolicyStatus[j] = newPolicySet
-						}
+				for _, newPolicySet := range res.PolicyStatus() {
+					j := slices.IndexFunc(proj.PolicyStatus, func(old models.PolicySetStatus) bool {
+						return old.PolicySetName == newPolicySet.PolicySetName
+					})
+					if j < 0 {
+						proj.PolicyStatus = append(proj.PolicyStatus, newPolicySet)
+					} else {
+						proj.PolicyStatus[j] = newPolicySet
 					}
 				}
 			} else {

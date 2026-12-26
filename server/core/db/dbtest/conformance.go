@@ -308,6 +308,44 @@ func Run(t *testing.T, newDB Factory) {
 		Equals(t, "alice", status.Projects[0].PolicyStatus[0].Approvals[0].Approver)
 	})
 
+	t.Run("pull status keeps policy failures", func(t *testing.T) {
+		d := newDB(t)
+		pull := newPull(1, "sha1")
+		result := func(name command.Name, output command.ProjectCommandOutput) command.ProjectResult {
+			res := planResult(".", "default", "", false)
+			res.Command, res.ProjectCommandOutput = name, output
+			return res
+		}
+		policies := func(sets ...models.PolicySetResult) command.ProjectCommandOutput {
+			return command.ProjectCommandOutput{PolicyCheckResults: &models.PolicyCheckResults{PolicySetResults: sets}}
+		}
+		failure := command.ProjectCommandOutput{Failure: "failed"}
+
+		// A refused apply doesn't replace the failed policy check.
+		_, err := d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.PolicyCheck, failure)})
+		Ok(t, err)
+		status, err := d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.Apply, failure)})
+		Ok(t, err)
+		Equals(t, models.ErroredPolicyCheckStatus, status.Projects[0].Status)
+
+		// A policy set added later is recorded too.
+		_, err = d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.PolicyCheck, policies(models.PolicySetResult{PolicySetName: "old", Passed: true}))})
+		Ok(t, err)
+		status, err = d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.PolicyCheck, policies(
+			models.PolicySetResult{PolicySetName: "new"}, models.PolicySetResult{PolicySetName: "old", Passed: true}))})
+		Ok(t, err)
+		passed := map[string]bool{}
+		for _, set := range status.Projects[0].PolicyStatus {
+			passed[set.PolicySetName] = set.Passed
+		}
+		Equals(t, map[string]bool{"old": true, "new": false}, passed)
+
+		// Once the policies pass, a failed apply is recorded as such.
+		status, err = d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.Apply, failure)})
+		Ok(t, err)
+		Equals(t, models.ErroredApplyStatus, status.Projects[0].Status)
+	})
+
 	t.Run("update project status matches the exact project", func(t *testing.T) {
 		d := newDB(t)
 		pull := newPull(4, "sha1")
