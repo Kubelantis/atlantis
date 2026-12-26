@@ -37,7 +37,13 @@ gcp       atlantis-gcp   atlantis-gcp        ^gcp/ ^google/
 main      atlantis-main  atlantis-main[bot]  ^aws/ (everything else)
 
 Every instance also answers to "atlantis".
+
+Automerge: off.
 `, out)
+
+	out, err = run("automerge: { enabled: true, method: squash, disable_label: hold }\ndefault_instance: a\ninstances:\n  a: { bot: app-a }\n")
+	Ok(t, err)
+	Assert(t, strings.Contains(out, "Automerge: on, method squash, except with label \"hold\".\n"), "got %s", out)
 
 	out, err = run("instances:\n  gcp: { owned_dirs: ['^gcp/'], bot: atlantis-gcp }\n")
 	Assert(t, err != nil && strings.Contains(err.Error(), "default_instance is required"), "got %v", err)

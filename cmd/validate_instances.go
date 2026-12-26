@@ -57,5 +57,16 @@ func (v *ValidateInstancesCmd) run(file string) error {
 	if m.SharedCommand != "" {
 		fmt.Fprintf(v.Stdout, "\nEvery instance also answers to %q.\n", m.SharedCommand)
 	}
+	automerge := "off"
+	if m.Automerge.Enabled {
+		automerge = "on"
+		if m.Automerge.Method != "" {
+			automerge += ", method " + m.Automerge.Method
+		}
+		if m.Automerge.DisableLabel != "" {
+			automerge += fmt.Sprintf(", except with label %q", m.Automerge.DisableLabel)
+		}
+	}
+	fmt.Fprintf(v.Stdout, "\nAutomerge: %s.\n", automerge)
 	return nil
 }

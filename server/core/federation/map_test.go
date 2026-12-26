@@ -55,6 +55,18 @@ func TestParse_Example(t *testing.T) {
 	Assert(t, !ok, "azure must not be in the map")
 }
 
+func TestParse_Automerge(t *testing.T) {
+	for content, exp := range map[string]federation.Automerge{
+		"":                               {},
+		"automerge: { enabled: true }\n": {Enabled: true},
+		"automerge: { enabled: true, method: squash, disable_label: hold }\n": {Enabled: true, Method: "squash", DisableLabel: "hold"},
+	} {
+		m, err := federation.Parse([]byte(content + "default_instance: a\ninstances:\n  a: { bot: b-a }\n"))
+		Ok(t, err)
+		Equals(t, exp, m.Automerge)
+	}
+}
+
 func TestOwner(t *testing.T) {
 	m, err := federation.Parse([]byte(exampleMap))
 	Ok(t, err)
@@ -108,6 +120,9 @@ func TestParse_Invalid(t *testing.T) {
 		"empty":                {"", "file is empty"},
 		"no instances":         {"default_instance: a\n", "instances must list at least one instance"},
 		"unknown key":          {entry("  x: { owned_dir: ['^x/'], bot: b-x }\n"), "owned_dir"},
+		"automerge method":     {"automerge: { enabled: true, method: fast }\n" + entry(""), `automerge: method "fast" must be one of merge, rebase, squash`},
+		"automerge off":        {"automerge: { method: squash }\n" + entry(""), "need enabled: true"},
+		"automerge scalar":     {"automerge: true\n" + entry(""), "rawAutomerge"},
 		"unknown top key":      {"unmanaged_dirs: []\n" + entry(""), "unmanaged_dirs"},
 		"repeated instance":    {entry("  gcp: { owned_dirs: ['^x/'], bot: b-x }\n"), "gcp"},
 		"two documents":        {entry("---\ninstances: {}\n"), "single yaml document"},

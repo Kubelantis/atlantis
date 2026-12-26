@@ -5,6 +5,7 @@ package events_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -338,5 +339,37 @@ func TestOwnership_SharedStateCommandsMatchOneProject(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A pull request can't change whether an instance automerges.
+func TestFederation_AutomergeIgnoresRepoConfig(t *testing.T) {
+	for _, c := range []struct {
+		instance    string
+		server, exp bool
+		repoSetting string
+	}{
+		{"gcp", true, true, "false"},
+		{"gcp", false, false, "true"},
+		{"gcp", true, true, ""},
+		{"", true, false, "false"},
+		{"", false, true, "true"},
+	} {
+		t.Run(fmt.Sprintf("%q %t %q", c.instance, c.server, c.repoSetting), func(t *testing.T) {
+			repoCfg := ownershipRepoCfg
+			if c.repoSetting != "" {
+				repoCfg += "automerge: " + c.repoSetting + "\n"
+			}
+			b := newOwnershipBuilder(t, c.instance, repoCfg)
+			b.EnableAutoMerge = c.server
+			autoplans, err := b.BuildAutoplanCommands(b.ctx)
+			Ok(t, err)
+			applies, err := b.BuildApplyCommands(b.ctx, &events.CommentCommand{Name: command.Apply, ProjectName: "gcp-vpc"})
+			Ok(t, err)
+			Assert(t, len(autoplans) > 0 && len(applies) == 1, "expected projects, got %d and %d", len(autoplans), len(applies))
+			for _, project := range append(autoplans, applies...) {
+				Equals(t, c.exp, project.AutomergeEnabled)
+			}
+		})
 	}
 }

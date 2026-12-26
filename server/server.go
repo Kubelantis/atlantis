@@ -247,8 +247,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	}
 
 	if federationScope != nil {
-		userConfig.VCSStatusName = federationScope.Instance.StatusName
-		userConfig.ExecutableName = federationScope.Instance.Command
+		userConfig = withFederationSettings(userConfig, federationScope)
 	}
 
 	statsScope, statsReporter, closer, err := metrics.NewScope(globalCfg.Metrics, logger, userConfig.StatsNamespace)

@@ -444,6 +444,22 @@ func (p *DefaultProjectCommandBuilder) BuildStateRmCommands(ctx *command.Context
 	return p.buildProjectCommand(ctx, cmd)
 }
 
+// automergeEnabled returns whether to automerge, given the setting in the repo
+// config, if any. In federation mode only the installation map decides: a pull
+// request can change the repo config.
+func (p *DefaultProjectCommandBuilder) automergeEnabled(ctx *command.Context, repoSetting *bool) bool {
+	if repoSetting == nil {
+		return p.EnableAutoMerge
+	}
+	if p.Federation != nil {
+		if *repoSetting != p.EnableAutoMerge {
+			ctx.Log.Info("ignoring automerge: %t in the repo config because the installation map sets it", *repoSetting)
+		}
+		return p.EnableAutoMerge
+	}
+	return *repoSetting
+}
+
 // matchOneProject makes a shared command that changes state take -p as the
 // exact name of a project. As a pattern, it could match projects of several
 // instances, and each would change its own.
@@ -965,9 +981,7 @@ func (p *DefaultProjectCommandBuilder) buildAllProjectsByCfg(ctx *command.Contex
 	parallelPlan := p.EnableParallelPlan
 	abortOnExecutionOrderFail := DefaultAbortOnExecutionOrderFail
 	if hasRepoCfg {
-		if repoCfg.Automerge != nil {
-			automerge = *repoCfg.Automerge
-		}
+		automerge = p.automergeEnabled(ctx, repoCfg.Automerge)
 		if repoCfg.ParallelApply != nil {
 			parallelApply = *repoCfg.ParallelApply
 		}
@@ -1067,9 +1081,7 @@ func (p *DefaultProjectCommandBuilder) buildAllCommandsByCfg(ctx *command.Contex
 	parallelPlan := p.EnableParallelPlan
 	abortOnExecutionOrderFail := DefaultAbortOnExecutionOrderFail
 	if hasRepoCfg {
-		if repoCfg.Automerge != nil {
-			automerge = *repoCfg.Automerge
-		}
+		automerge = p.automergeEnabled(ctx, repoCfg.Automerge)
 		if repoCfg.ParallelApply != nil {
 			parallelApply = *repoCfg.ParallelApply
 		}
@@ -1883,9 +1895,7 @@ func (p *DefaultProjectCommandBuilder) buildProjectCommandCtxWithCfg(ctx *comman
 	parallelPlan := p.EnableParallelPlan
 	abortOnExecutionOrderFail := DefaultAbortOnExecutionOrderFail
 	if repoCfgPtr != nil {
-		if repoCfgPtr.Automerge != nil {
-			automerge = *repoCfgPtr.Automerge
-		}
+		automerge = p.automergeEnabled(ctx, repoCfgPtr.Automerge)
 		if repoCfgPtr.ParallelApply != nil {
 			parallelApply = *repoCfgPtr.ParallelApply
 		}

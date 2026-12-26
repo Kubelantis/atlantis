@@ -1199,8 +1199,9 @@ name, so `--executable-name` and `--vcs-status-name` aren't needed. Every instan
 reports a plan, policy check and apply status on every pull request, and an instance
 [automerges](automerging.md) only once all of them are successful, so:
 
-- Turn automerge on in every instance, or in `atlantis.yaml`. The last instance to
-  apply does the merge.
+- Automerge is set once for all instances, with `automerge` in the installation map.
+  `--automerge`, `--automerge-method` and `--disable-automerge-label` can't be used, and
+  `automerge` in `atlantis.yaml` is ignored.
 - `--silence-vcs-status-no-plans` and `--silence-vcs-status-no-projects` can't be used.
 - With [`--gh-allow-mergeable-bypass-apply`](#gh-allow-mergeable-bypass-apply), the
   `mergeable` requirement ignores the other instances' apply checks too, but not their

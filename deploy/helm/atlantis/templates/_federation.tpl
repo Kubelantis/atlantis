@@ -29,7 +29,7 @@ Fails with every problem found, or renders nothing.
 {{- $name := "^[a-z0-9]+(-[a-z0-9]+)*$" -}}
 {{- $instances := default dict $map.instances -}}
 {{- range $key := keys $map | sortAlpha -}}
-{{- if not (has $key (list "shared_command" "default_instance" "instances")) -}}
+{{- if not (has $key (list "shared_command" "default_instance" "automerge" "instances")) -}}
 {{- $errors = append $errors (printf "unknown key %q" $key) -}}
 {{- end -}}
 {{- end -}}
@@ -44,6 +44,23 @@ Fails with every problem found, or renders nothing.
 {{- with $map.shared_command -}}
 {{- if or (not (regexMatch $name .)) (has . (list "run" "terraform")) -}}
 {{- $errors = append $errors (printf "shared_command %q isn't allowed" .) -}}
+{{- end -}}
+{{- end -}}
+{{- with $map.automerge -}}
+{{- if not (kindIs "map" .) -}}
+{{- $errors = append $errors "automerge must have the keys enabled, method and disable_label" -}}
+{{- else -}}
+{{- range $field := keys . | sortAlpha -}}
+{{- if not (has $field (list "enabled" "method" "disable_label")) -}}
+{{- $errors = append $errors (printf "automerge: unknown key %q" $field) -}}
+{{- end -}}
+{{- end -}}
+{{- if and .method (not (has .method (list "merge" "rebase" "squash"))) -}}
+{{- $errors = append $errors (printf "automerge: method %q must be one of merge, rebase, squash" (toString .method)) -}}
+{{- end -}}
+{{- if and (not .enabled) (or .method .disable_label) -}}
+{{- $errors = append $errors "automerge: method and disable_label need enabled: true" -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $used := dict -}}

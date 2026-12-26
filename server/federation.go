@@ -49,6 +49,9 @@ func newFederationScope(userConfig UserConfig, globalCfg valid.GlobalCfg) (*fede
 	if userConfig.APISecret != "" || userConfig.EnableDriftDetection {
 		return nil, errors.New("federation mode doesn't support the API yet: remove --api-secret and --enable-drift-detection")
 	}
+	if userConfig.Automerge || userConfig.AutomergeMethod != "" || userConfig.DisableAutomergeLabel != "" {
+		return nil, errors.New("in federation mode automerge is set in the installation map, the same for every instance: remove --automerge, --automerge-method and --disable-automerge-label")
+	}
 	if userConfig.SilenceVCSStatusNoPlans || userConfig.SilenceVCSStatusNoProjects {
 		return nil, errors.New("federation mode needs every commit status, because instances read each other's before merging: remove --silence-vcs-status-no-plans and --silence-vcs-status-no-projects")
 	}
@@ -73,6 +76,17 @@ func newFederationScope(userConfig UserConfig, globalCfg valid.GlobalCfg) (*fede
 		}
 	}
 	return scope, nil
+}
+
+// withFederationSettings returns userConfig with the settings that the
+// installation map decides.
+func withFederationSettings(userConfig UserConfig, scope *federation.Scope) UserConfig {
+	userConfig.VCSStatusName = scope.Instance.StatusName
+	userConfig.ExecutableName = scope.Instance.Command
+	userConfig.Automerge = scope.Map.Automerge.Enabled
+	userConfig.AutomergeMethod = scope.Map.Automerge.Method
+	userConfig.DisableAutomergeLabel = scope.Map.Automerge.DisableLabel
+	return userConfig
 }
 
 // federationSetupOnly reports whether a new instance runs only to create its

@@ -26,7 +26,9 @@ repository first. It needs Atlantis v0.45.0 or later.
 - A URL for each instance that GitHub can reach.
 
 These flags can't be used: `--api-secret`, `--enable-drift-detection`,
-`--silence-vcs-status-no-plans` and `--silence-vcs-status-no-projects`.
+`--silence-vcs-status-no-plans` and `--silence-vcs-status-no-projects`. The
+installation map replaces `--automerge`, `--automerge-method` and
+`--disable-automerge-label`.
 
 ## Set It Up
 
@@ -39,6 +41,8 @@ same file:
 # installation.yaml
 shared_command: atlantis
 default_instance: default
+automerge:
+  enabled: true
 instances:
   aws-prod:
     owned_dirs: ['^aws/111111111111/']
@@ -54,6 +58,7 @@ instances:
 | --- | --- |
 | `default_instance` | Required. Owns every directory that no other instance owns. |
 | `shared_command` | Optional. The command every instance answers to. If you're replacing an existing Atlantis, leave it out until [step 6](#_6-turn-on-the-shared-command). |
+| `automerge` | Optional, off by default. Whether pull requests are merged once every instance is done, for all instances alike. `enabled: true` turns it on, `method` is `merge`, `rebase` or `squash`, and `disable_label` names a pull request label that prevents it. |
 | `owned_dirs` | Regular expressions that start with `^`. They're matched against a project's directory with a trailing slash, so `^gcp/` covers `gcp` and `gcp/network`. Instances can't own the same directory. |
 | `bot` | The slug of the instance's GitHub App, which GitHub makes from the app's name. App names are unique across GitHub and at most 34 characters long, so start them with your organization's name. |
 | `user` | The GitHub username of an instance that uses a token. Every instance has either `bot` or `user`, and no two instances can share an account. |
@@ -171,9 +176,6 @@ repoConfig: |
   metrics:
     prometheus:
       endpoint: /metrics
-extraEnv:
-  - name: ATLANTIS_AUTOMERGE
-    value: "true"
 externalStores:
   planStore:
     enabled: true
@@ -269,8 +271,7 @@ and comment `atlantis-<name> plan` for each of them. Then check that:
 - each instance plans its own directory, and the others report success
 - `atlantis-gcp plan` is answered by one instance only
 - `atlantis-gcp plan -d <directory of another instance>` is refused
-- the pull request is merged after the last apply, if automerge is on. Turn it on in
-  every instance, because the last one to apply does the merge
+- the pull request is merged after the last apply, if automerge is on in the map
 
 ### 6. Turn on the shared command
 
@@ -311,6 +312,21 @@ To add an instance, first create its account and install it, then upgrade the ot
 it's running, its directories aren't planned and automerge waits for its statuses. To
 remove one, take it out of the map, upgrade the others, and then uninstall it. Also
 remove its required checks from the repository.
+
+## Automerge
+
+One policy, `automerge` in the installation map, applies to all instances. Whichever
+instance applies last does the merge, so it can't differ between them:
+
+- An instance refuses to start with `--automerge`, `--automerge-method` or
+  `--disable-automerge-label`.
+- `automerge` in `atlantis.yaml` is ignored, because a pull request can change that file.
+- `--auto-merge-disabled` and `--auto-merge-method` still work for a single
+  `atlantis apply`.
+
+If automerge is on and a plan fails, that instance discards its other plans for the pull
+request, [as a single Atlantis does](automerging.md#all-plans-must-succeed). Plans of
+other instances stay, but nothing is merged until all of them have succeeded.
 
 ## Troubleshooting
 

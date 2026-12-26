@@ -86,6 +86,9 @@ func TestNewFederationScope_Invalid(t *testing.T) {
 		"app and token":          {UserConfig{InstanceConfig: file, GithubUser: "atlantis-gcp", GithubAppID: 1}, "gcp", "needs a GitHub App"},
 		"API":                    {UserConfig{InstanceConfig: file, GithubAppID: 1, APISecret: "s"}, "gcp", "doesn't support the API"},
 		"drift detection":        {UserConfig{InstanceConfig: file, GithubAppID: 1, EnableDriftDetection: true}, "gcp", "doesn't support the API"},
+		"automerge flag":         {UserConfig{InstanceConfig: file, GithubAppID: 1, Automerge: true}, "gcp", "automerge is set in the installation map"},
+		"automerge method flag":  {UserConfig{InstanceConfig: file, GithubAppID: 1, AutomergeMethod: "squash"}, "gcp", "automerge is set in the installation map"},
+		"automerge label flag":   {UserConfig{InstanceConfig: file, GithubAppID: 1, DisableAutomergeLabel: "hold"}, "gcp", "automerge is set in the installation map"},
 		"silenced no plans":      {UserConfig{InstanceConfig: file, GithubAppID: 1, SilenceVCSStatusNoPlans: true}, "gcp", "needs every commit status"},
 		"silenced no projects":   {UserConfig{InstanceConfig: file, GithubAppID: 1, SilenceVCSStatusNoProjects: true}, "gcp", "needs every commit status"},
 		"other status name":      {UserConfig{InstanceConfig: file, GithubAppID: 1, VCSStatusName: "tf"}, "gcp", "--vcs-status-name"},
@@ -98,6 +101,20 @@ func TestNewFederationScope_Invalid(t *testing.T) {
 			_, err := newFederationScope(c.userConfig, valid.GlobalCfg{Instance: c.instance})
 			Assert(t, err != nil && strings.Contains(err.Error(), c.err), "expected %q, got %v", c.err, err)
 		})
+	}
+}
+
+// Every instance gets the same automerge settings.
+func TestWithFederationSettings(t *testing.T) {
+	installation, err := federation.Parse([]byte("automerge: { enabled: true, method: squash, disable_label: hold }\n" + testInstallationMap))
+	Ok(t, err)
+	for _, name := range []string{"main", "gcp", "aws"} {
+		scope, err := federation.NewScope(installation, name)
+		Ok(t, err)
+		Equals(t, UserConfig{
+			DataDir: "/data", VCSStatusName: "atlantis-" + name, ExecutableName: "atlantis-" + name,
+			Automerge: true, AutomergeMethod: "squash", DisableAutomergeLabel: "hold",
+		}, withFederationSettings(UserConfig{DataDir: "/data", ExecutableName: "atlantis"}, scope))
 	}
 }
 

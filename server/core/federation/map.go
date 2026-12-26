@@ -39,13 +39,22 @@ var (
 	statusNameRegex = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	// reservedCommands already mean something else to the comment parser.
 	reservedCommands = []string{"run", "terraform"}
+	// mergeMethods are the ways GitHub can merge a pull request.
+	mergeMethods = []string{"merge", "rebase", "squash"}
 )
 
 // rawMap is the YAML schema of the installation map.
 type rawMap struct {
 	SharedCommand   string                 `yaml:"shared_command"`
 	DefaultInstance string                 `yaml:"default_instance"`
+	Automerge       rawAutomerge           `yaml:"automerge"`
 	Instances       map[string]rawInstance `yaml:"instances"`
+}
+
+type rawAutomerge struct {
+	Enabled      bool   `yaml:"enabled"`
+	Method       string `yaml:"method"`
+	DisableLabel string `yaml:"disable_label"`
 }
 
 type rawInstance struct {
@@ -103,6 +112,17 @@ func (i Instance) HasLogin(login string) bool {
 	return strings.EqualFold(login, i.Login())
 }
 
+// Automerge says whether and how pull requests are merged once every instance
+// is done. It's the same for all instances, because any of them can be the last.
+type Automerge struct {
+	Enabled bool
+	// Method is "merge", "rebase" or "squash", or empty for the repository's
+	// default.
+	Method string
+	// DisableLabel is the pull request label that prevents the merge, or empty.
+	DisableLabel string
+}
+
 // Map is the validated installation map.
 type Map struct {
 	// SharedCommand is the command every instance answers to, or empty.
@@ -110,6 +130,7 @@ type Map struct {
 	// DefaultInstance names the instance that owns every directory no other
 	// instance lists.
 	DefaultInstance string
+	Automerge       Automerge
 
 	instances map[string]Instance
 }
@@ -149,6 +170,7 @@ func (r rawMap) validate() (*Map, error) {
 	m := &Map{
 		SharedCommand:   r.SharedCommand,
 		DefaultInstance: r.DefaultInstance,
+		Automerge:       Automerge(r.Automerge),
 		instances:       make(map[string]Instance, len(r.Instances)),
 	}
 	var errs []error
@@ -160,6 +182,12 @@ func (r rawMap) validate() (*Map, error) {
 		if err := validateCommand(r.SharedCommand); err != nil {
 			errs = append(errs, fmt.Errorf("shared_command: %w", err))
 		}
+	}
+	if method := r.Automerge.Method; method != "" && !slices.Contains(mergeMethods, method) {
+		errs = append(errs, fmt.Errorf("automerge: method %q must be one of %s", method, strings.Join(mergeMethods, ", ")))
+	}
+	if !r.Automerge.Enabled && (r.Automerge.Method != "" || r.Automerge.DisableLabel != "") {
+		errs = append(errs, errors.New("automerge: method and disable_label need enabled: true"))
 	}
 	if r.DefaultInstance == "" {
 		errs = append(errs, errors.New("default_instance is required"))
