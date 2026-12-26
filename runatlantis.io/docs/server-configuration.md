@@ -1186,7 +1186,8 @@ Each instance answers to its own command, `atlantis-<name>` unless the map sets
   posts no comment.
 - The default instance replies to `help`, to commands with mistakes, and when no
   instance has the project given with `-p`.
-- `import` needs `-d`, `-w` or `-p`, so that only one instance imports the resource.
+- `import` and `state rm` need `-d <dir>` or `-p <project>`, so that only the instance
+  that owns it changes its state. Patterns aren't accepted.
 - Command permissions are checked by each instance, so a user who isn't allowed to run
   a command gets a reply from each instance that refuses it.
 

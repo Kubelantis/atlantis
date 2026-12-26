@@ -306,3 +306,37 @@ func TestRunCommentCommand_RefusedTarget(t *testing.T) {
 		})
 	}
 }
+
+// A shared import or state rm never runs in more than one instance.
+func TestOwnership_SharedStateCommandsMatchOneProject(t *testing.T) {
+	for _, c := range []struct {
+		project string
+		owner   string
+	}{
+		{"aws-vpc", "aws"},
+		{"gcp-vpc", "gcp"},
+		{".*-vpc", ""},
+	} {
+		for _, instance := range []string{"aws", "gcp", "default"} {
+			t.Run(instance+": "+c.project, func(t *testing.T) {
+				b := newOwnershipBuilder(t, instance, ownershipRepoCfg)
+				b.EnableRegExpCmd = true
+				for name, build := range map[command.Name]func(*command.Context, *events.CommentCommand) ([]command.ProjectContext, error){
+					command.Import: b.BuildImportCommands,
+					command.State:  b.BuildStateRmCommands,
+				} {
+					ctxs, err := build(b.ctx, &events.CommentCommand{Name: name, ProjectName: c.project, Shared: true})
+					if instance == c.owner {
+						Ok(t, err)
+						Equals(t, []string{instance + "/vpc"}, projectDirs(ctxs))
+						continue
+					}
+					var refused *events.TargetRefusedError
+					Assert(t, errors.As(err, &refused), "%s: expected a refusal, got %v", name, err)
+					Equals(t, c.owner == "", refused.Unknown)
+					Equals(t, 0, len(ctxs))
+				}
+			})
+		}
+	}
+}

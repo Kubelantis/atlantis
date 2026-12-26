@@ -91,7 +91,8 @@ type Context struct {
 	// applying a selected subset without its configured dependencies.
 	FailOnMissingDependencies bool
 
-	// ExactProjectNameMatching treats API project selectors as exact project
+	// ExactProjectNameMatching treats API project selectors, and those of
+	// shared federation mode commands that change state, as exact project
 	// identities even when regex command selection is enabled.
 	ExactProjectNameMatching bool
 

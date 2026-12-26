@@ -20,9 +20,9 @@ repository first. It needs Atlantis v0.45.0 or later.
 - Kubernetes, and one Helm release in its own namespace for each instance.
 - A GitHub account of its own for each instance: a
   [GitHub App](access-credentials.md#github-app), or a machine user with a
-  [token](access-credentials.md#github-user). Use an app if you can. Its tokens expire
-  after an hour, it reaches only the repositories it's installed on, and it comes with
-  its own webhook.
+  [token](access-credentials.md#github-user). Use an app in production. Its tokens
+  expire after an hour, it reaches only the repositories it's installed on, and it comes
+  with its own webhook. Tokens have [limits](#with-a-token) that apps don't.
 - A URL for each instance that GitHub can reach.
 
 These flags can't be used: `--api-secret`, `--enable-drift-detection`,
@@ -113,11 +113,22 @@ An instance refuses to start if its key belongs to another app than its `bot`.
 
 #### With a token
 
+GitHub has two types of token, and neither does everything an app does:
+
+| | Fine-grained token | Classic token |
+| --- | --- | --- |
+| Reaches | Only the repositories you select | Every repository the user can access |
+| `Contents` can be read-only | Yes | No |
+| User who is an outside collaborator | Doesn't work | Works |
+| `--gh-allow-mergeable-bypass-apply` | May not work | Only with [rulesets](#block-merging-before-apply) |
+
 1. Create a machine user for the instance, and give it write access to the repository.
+   For a fine-grained token, make it a member of the organization.
 1. Set `user` to its username in the map, instead of `bot`.
-1. Create a fine-grained [token](access-credentials.md#github-user) for it, limited to
-   this repository. Automerge also needs `Contents: read and write`; without automerge,
-   keep `Contents` read-only.
+1. Create a [token](access-credentials.md#github-user) for it. Give a classic token the
+   `repo` scope, and the user access to this repository only. Limit a fine-grained token
+   to this repository. It needs `Contents: read and write` for automerge; without
+   automerge, keep `Contents` read-only.
 1. Put the token in the Secret, with a password for the instance's web pages, which are
    otherwise open to anyone who can reach its URL:
 
@@ -163,8 +174,6 @@ repoConfig: |
 extraEnv:
   - name: ATLANTIS_AUTOMERGE
     value: "true"
-  - name: ATLANTIS_GH_ALLOW_MERGEABLE_BYPASS_APPLY
-    value: "true"
 externalStores:
   planStore:
     enabled: true
@@ -202,15 +211,19 @@ to the instance's app if it has one:
 
 - `atlantis-<name>/plan`
 - `atlantis-<name>/policy_check`
-- `atlantis-<name>/apply`, if pull requests are merged after they're applied
 
-If you require the apply checks and use `mergeable` as an apply requirement, set
-`--gh-allow-mergeable-bypass-apply` as in the example. Otherwise the pull request waits
-for the apply, and the apply for the pull request.
+Leave `atlantis-<name>/apply` optional. Automerge waits for every instance's apply either
+way.
 
 A plan runs code from the pull request with the instance's cloud credentials. With
-`plan_requirements: [approved]`, as in the example, nothing is planned until someone
-approves the pull request and then comments `atlantis plan`.
+`plan_requirements: [approved]`, as in the example, nothing is planned until the pull
+request is approved and someone then comments `atlantis plan`, or `atlantis-<name> plan`
+without a shared command. Until then, the plan check of each instance that owns a
+changed directory fails.
+
+Pre-workflow hooks don't wait for the approval: they run in a clone of the pull request
+before it's checked. On an instance with sensitive credentials, hooks must not run code
+from the pull request.
 
 Atlantis relies on GitHub for who may approve. An instance's account can approve pull
 requests, set statuses and, with write access to `Contents`, push commits. To keep one
@@ -223,12 +236,35 @@ compromised instance from reaching the others' credentials:
   planned as approved.
 - If you don't use automerge, give the instances' accounts read-only access to `Contents`,
   so that they can't push code. Apps created on the setup page have write access; change
-  it in the app's settings. With automerge they need write access, so limit what the
-  cloud credentials used for plans can do.
+  it in the app's settings. A classic token can't be read-only. With automerge the
+  accounts need write access, so limit what the cloud credentials used for plans can do.
+
+#### Block merging before apply
+
+With the apply checks optional, someone can still merge by hand before everything is
+applied. To have GitHub prevent that, require `atlantis-<name>/apply` for each instance
+too. If `mergeable` is an apply requirement, also set
+[`--gh-allow-mergeable-bypass-apply`](server-configuration.md#gh-allow-mergeable-bypass-apply)
+in every instance. Otherwise the pull request waits for the apply, and the apply for the
+pull request.
+
+With that flag, Atlantis works out itself which required checks are missing, so its
+account must be able to read them:
+
+- A GitHub App needs the `Administration: read` permission, which apps created on the
+  setup page have.
+- With a classic token, require the checks in a ruleset. GitHub hides classic branch
+  protection rules from users who aren't admins, and Atlantis would then apply although a
+  required check failed.
+- Don't use a fine-grained token. GitHub
+  [doesn't support](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/creating-a-personal-access-token#fine-grained-personal-access-tokens-limitations)
+  its Checks API with them, so applies may be refused.
 
 ### 5. Try it
 
-Open a pull request that changes a directory of two instances, and check that:
+Open a pull request that changes a directory of two instances. With
+`plan_requirements: [approved]`, their plan checks fail at first. Approve the pull request
+and comment `atlantis-<name> plan` for each of them. Then check that:
 
 - each instance plans its own directory, and the others report success
 - `atlantis-gcp plan` is answered by one instance only
@@ -255,7 +291,7 @@ While both run, they don't share locks. Don't plan the same directory with both.
 | `atlantis plan` or `atlantis apply` | Each instance acts on its own projects |
 | `atlantis plan -d <dir>` or `-p <project>` | The instance that owns it acts |
 | `atlantis unlock`, `approve_policies`, `cancel` | Each instance acts on its own locks and plans |
-| `atlantis import -d <dir> ADDRESS ID` | The instance that owns it acts. The shared command needs `-d`, `-w` or `-p` here |
+| `atlantis import` or `state rm` with `-d <dir>` or `-p <project>` | The instance that owns it acts. Without a directory or project it's refused, and patterns aren't accepted, so that only one instance changes its state |
 | `atlantis-<name> <command>` or `@<bot or user> <command>` | Only that instance acts |
 
 An instance with nothing to do doesn't comment. Instances apply at the same time and in
@@ -286,4 +322,5 @@ remove its required checks from the repository.
 | `atlantis plan` gets no reply | `shared_command` isn't set, or nothing in the pull request needs planning. The commit statuses say what each instance did. |
 | `instance not found` | No project in `atlantis.yaml` has the name given with `-p`. |
 | A pull request isn't merged automatically | A status of some instance is missing or not successful, or an account other than the instance's set it. |
+| The plan check fails with `Pull request must be approved` | `plan_requirements: [approved]` is set. Approve the pull request, then comment `atlantis-<name> plan`, or `atlantis plan` for all instances. |
 | A check of one instance never appears | That instance was down when the pull request changed, its app isn't installed on the repository, or its webhook is missing. Comment `atlantis-<name> plan` once it's up. |

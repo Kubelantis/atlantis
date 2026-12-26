@@ -194,10 +194,11 @@ func (e *CommentParser) parseFederated(rawComment string, vcsHost models.VCSHost
 		cmd.Shared = true
 		cmd.DefaultInstance = isDefault
 		switch {
-		case cmd.Name == command.Import && !cmd.IsForSpecificProject():
-			// One Atlantis refuses to import into several projects. Instances
-			// can't tell whether another one is importing the same address.
-			result = CommentParseResult{CommentResponse: fmt.Sprintf("**Import refused**: `%s import` reaches every instance. Say which project to import into with `-d`, `-w` or `-p`.", installation.SharedCommand)}
+		case changesState(cmd.Name) && !namesOneProject(cmd):
+			// A resource belongs in one state, and instances can't tell whether
+			// another one is changing its state for the same resource.
+			name := strings.TrimSpace(cmd.Name.String() + " " + cmd.SubName)
+			result = CommentParseResult{CommentResponse: fmt.Sprintf("**%s refused**: `%s` reaches every instance, but `%s` is for one project. Name it with `-d <dir>` or `-p <project>`, or use the command of one instance, such as `%s %s`.", cmd.Name.TitleString(), installation.SharedCommand, name, instance.Command, name)}
 		case !e.ownsTarget(cmd):
 			return CommentParseResult{Ignore: true}
 		}
@@ -207,6 +208,18 @@ func (e *CommentParser) parseFederated(rawComment string, vcsHost models.VCSHost
 		return CommentParseResult{Ignore: true}
 	}
 	return result
+}
+
+// changesState returns true for the commands that change the state of one
+// project without a plan to review.
+func changesState(name command.Name) bool {
+	return name == command.Import || name == command.State
+}
+
+// namesOneProject returns true if cmd names a directory or a project, rather
+// than a pattern that projects of several instances can match.
+func namesOneProject(cmd *CommentCommand) bool {
+	return cmd.ProjectName != "" || (cmd.RepoRelDir != "" && !containsGlobPattern(cmd.RepoRelDir))
 }
 
 // ownsTarget returns false if cmd names a directory another instance owns. The

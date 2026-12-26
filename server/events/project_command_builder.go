@@ -427,6 +427,7 @@ func (p *DefaultProjectCommandBuilder) BuildVersionCommands(ctx *command.Context
 }
 
 func (p *DefaultProjectCommandBuilder) BuildImportCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
+	matchOneProject(ctx, cmd)
 	if !cmd.IsForSpecificProject() {
 		// import discard a plan file, so use buildAllCommandsByCfg instead buildAllProjectCommandsByPlan.
 		return p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose)
@@ -435,11 +436,21 @@ func (p *DefaultProjectCommandBuilder) BuildImportCommands(ctx *command.Context,
 }
 
 func (p *DefaultProjectCommandBuilder) BuildStateRmCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
+	matchOneProject(ctx, cmd)
 	if !cmd.IsForSpecificProject() {
 		// state rm discard a plan file, so use buildAllCommandsByCfg instead buildAllProjectCommandsByPlan.
 		return p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose)
 	}
 	return p.buildProjectCommand(ctx, cmd)
+}
+
+// matchOneProject makes a shared command that changes state take -p as the
+// exact name of a project. As a pattern, it could match projects of several
+// instances, and each would change its own.
+func matchOneProject(ctx *command.Context, cmd *CommentCommand) {
+	if cmd.IsShared() {
+		ctx.ExactProjectNameMatching = true
+	}
 }
 
 // shouldSkipClone determines whether we should skip cloning for a given context
