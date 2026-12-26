@@ -30,6 +30,7 @@ Federation mode is optional. It's on when the server-side `repos.yaml` names the
 # installation.yaml: the same file for every instance, changed by reviewed pull requests
 shared_command: atlantis            # optional
 default_instance: default           # required: owns every directory no other instance owns
+automerge: { enabled: true }       # optional, off by default: the same for every instance
 instances:
   aws-prod: { owned_dirs: ['^aws/111111111111/'], bot: atlantis-aws-prod }   # by account
   aws-eu:   { owned_dirs: ['^aws/222222222222/eu-west-1/'], bot: atlantis-aws-eu }   # by account and region
@@ -89,6 +90,7 @@ Four things work on a single Atlantis because it sees the whole pull request. In
 - **Statuses.** An instance that owns nothing affected sets its plan, policy check and apply statuses to success, with a message saying so. Required checks can then complete.
 - **Directories nobody listed.** A single Atlantis plans any Terraform project a pull request changes. Here the default instance plans those that no other instance lists, so none can merge unnoticed. Directories that shouldn't be planned go in its existing `autodiscover.ignore_paths`.
 - **Automerge.** A single Atlantis merges when every project is applied, but an instance sees only its own. After an apply, an instance publishes its own statuses first and then merges only if, on the head commit, the plan, policy check and apply statuses of every instance in the map are successful.
+  - One policy, `automerge` in the installation map, applies to all instances: whether to merge, the merge method, and a label that prevents it. Any instance can be the last to finish, so settings per instance would make the result depend on which one that is. An instance refuses to start with the matching flags, and ignores `automerge` in `atlantis.yaml`, which a pull request can change. The options for a single `atlantis apply` comment keep working.
   - A status counts only if the right account set it: the `bot` or `user` of the instance it belongs to. A status from anyone else, or a missing one, counts as not done. Automerge therefore needs the settings that silence statuses to be off, and an instance without policy checks reports them as successful.
   - On GitHub, Atlantis today leaves an old successful apply status in place when a new plan is waiting or has failed. In federation mode an instance sets it to pending whenever any of its projects isn't applied.
   - Because each instance publishes before it checks, at least one of two that finish together sees that all are done. If both try to merge, the second finds the pull request already merged.
