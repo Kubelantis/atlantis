@@ -328,6 +328,11 @@ If automerge is on and a plan fails, that instance discards its other plans for 
 request, [as a single Atlantis does](automerging.md#all-plans-must-succeed). Plans of
 other instances stay, but nothing is merged until all of them have succeeded.
 
+An instance never sets a successful plan status while an earlier apply or policy check
+status might be out of date. If GitHub rejects a status update, the instance doesn't
+start the plan, or reports it as failed, and says so in a comment. Run `plan` again once
+GitHub accepts updates.
+
 ## Troubleshooting
 
 | Problem | Cause |

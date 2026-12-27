@@ -52,8 +52,13 @@ func PublishRecordedPolicyStatus(ctx *command.Context, updater CommitStatusUpdat
 		return
 	}
 	status, counts := models.SuccessCommitStatus, models.ProjectCounts{}
-	if pullStatus != nil && pullStatusFreshForPull(ctx.Pull, pullStatus.Pull) {
-		status, counts = combinedPolicyStatus(*pullStatus, policySets)
+	if pullStatus != nil {
+		if err := pullStatusFreshnessError(ctx.Pull, pullStatus.Pull, "recorded policy check status"); err != nil {
+			ctx.Log.Warn("setting the policy check status to pending because %s", err)
+			status = models.PendingCommitStatus
+		} else {
+			status, counts = combinedPolicyStatus(*pullStatus, policySets)
+		}
 	}
 	if counts.Success == 0 && counts.Errored == 0 {
 		// Some users require the status to be passing for all pull requests,

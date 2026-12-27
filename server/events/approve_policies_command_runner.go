@@ -4,6 +4,8 @@
 package events
 
 import (
+	"fmt"
+
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
@@ -75,6 +77,13 @@ func (a *ApprovePoliciesCommandRunner) Run(ctx *command.Context, cmd *CommentCom
 
 	if err := a.commitStatusUpdater.UpdateCombined(ctx.Log, baseRepo, pull, models.PendingCommitStatus, command.PolicyCheck); err != nil {
 		ctx.Log.Warn("unable to update commit status: %s", err)
+		if a.FederationMode {
+			// Other instances could merge on the earlier status, for example
+			// after approvals are cleared.
+			ctx.CommandHasErrors = true
+			a.pullUpdater.updatePull(ctx, cmd, command.Result{Error: fmt.Errorf("setting the policy check status to pending: %w; nothing was changed, try again", err)})
+			return
+		}
 	}
 
 	// In federation mode go on without responding, because the status must
@@ -107,6 +116,10 @@ func (a *ApprovePoliciesCommandRunner) Run(ctx *command.Context, cmd *CommentCom
 		return
 	}
 
+	if err := pullStatusFreshnessError(pull, pullStatus.Pull, "recorded policy check status"); err != nil {
+		ctx.Log.Warn("leaving the policy check status pending because %s", err)
+		return
+	}
 	a.updateCommitStatus(ctx, pullStatus)
 }
 

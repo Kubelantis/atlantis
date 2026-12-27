@@ -242,7 +242,11 @@ func (l *DefaultDeleteLockCommand) publishUnapplied(logger logging.SimpleLogging
 	}
 	pullStatus, err := l.Database.GetPullStatus(pull)
 	if err != nil {
-		logger.Warn("unable to update commit status: getting pull status: %s", err)
+		// An earlier successful status may no longer be true.
+		logger.Err("setting the apply status to pending because the pull status can't be read: %s", err)
+		if err := l.UnappliedStatusUpdater.UpdateCombined(logger, pull.BaseRepo, pull, models.PendingCommitStatus, command.Apply); err != nil {
+			logger.Warn("unable to update commit status: %s", err)
+		}
 		return
 	}
 	publishUnapplied(logger, l.UnappliedStatusUpdater, pullStatus)
