@@ -877,10 +877,17 @@ const (
 	PolicyCheckPending PolicyCheckState = "pending"
 	// PolicyCheckPassed means that the policies passed or were approved.
 	PolicyCheckPassed PolicyCheckState = "passed"
-	// PolicyCheckFailed means that the check errored or that failed policies
-	// need approval.
+	// PolicyCheckFailed means that failed policies need approval.
 	PolicyCheckFailed PolicyCheckState = "failed"
+	// PolicyCheckErrored means that the check didn't finish, so it isn't known
+	// what the policies say. It can't be approved, only run again.
+	PolicyCheckErrored PolicyCheckState = "errored"
 )
+
+// ErrPoliciesFailed is wrapped by the error of a policy check that finished and
+// found violations, which can be approved. Any other error means that the check
+// didn't finish.
+var ErrPoliciesFailed = errors.New("some policies failed")
 
 // ProjectPlanStatus is the status of where this project is at in the planning
 // cycle.

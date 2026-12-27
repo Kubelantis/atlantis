@@ -403,6 +403,15 @@ func (p *DefaultProjectCommandRunner) doApprovePolicies(ctx command.ProjectConte
 	}
 	ctx.Log.Debug("acquired lock for project")
 
+	// Only the results of a finished check can be approved. Without them, or
+	// with those of an earlier plan, nothing would be left to fail.
+	if policyCheckErrored(ctx) {
+		return nil, "The policy check of this project's current plan didn't finish, so there is nothing to approve. Fix the error it reported and run plan again.", nil
+	}
+	if policyCheckMissing(ctx) {
+		return nil, "The policies of this project's current plan haven't been checked, so there is nothing to approve. Run plan again as a user who is allowed to run policy_check.", nil
+	}
+
 	// Acquire internal lock for the directory we're going to operate in.
 	unlockFn, err := p.WorkingDirLocker.TryLock(ctx.Pull.BaseRepo, ctx.Pull.Num, ctx.Workspace, ctx.RepoRelDir, ctx.ProjectName, command.ApprovePolicies, p.workingDirLockMetadata(ctx))
 	if err != nil {
@@ -564,24 +573,10 @@ func (p *DefaultProjectCommandRunner) doPolicyCheck(ctx command.ProjectContext) 
 
 	var failure string
 	outputs, err := p.runSteps(ctx.Steps, ctx, absPath)
-	var errs error
-	if err != nil {
-		for {
-			err = errors.Unwrap(err)
-			if err == nil {
-				break
-			}
-			// Exclude errors for failed policies
-			if !strings.Contains(err.Error(), "some policies failed") {
-				errs = errors.Join(errs, err)
-			}
-		}
-
-		if errs != nil {
-			// Note: we are explicitly not unlocking the pr here since a failing policy check will require
-			// approval
-			return nil, "", errs
-		}
+	if err != nil && !errors.Is(err, models.ErrPoliciesFailed) {
+		// The check didn't finish. The lock is kept, because the plan is still
+		// there.
+		return nil, "", err
 	}
 
 	// The Conftest JSON result is one of the outputs; keep what came before
@@ -643,6 +638,11 @@ func (p *DefaultProjectCommandRunner) doPolicyCheck(ctx command.ProjectContext) 
 	// Conftest should have produced JSON output.
 	if len(policySetResults) == 0 {
 		return nil, "", errors.New("unable to unmarshal conftest output")
+	}
+	for _, ps := range ctx.PolicySets.PolicySets {
+		if resultByName[ps.Name] == nil {
+			return nil, "", fmt.Errorf("policy set %s has no result", ps.Name)
+		}
 	}
 
 	result := &models.PolicyCheckResults{

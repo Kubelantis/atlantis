@@ -70,8 +70,13 @@ func (p ProjectResult) PolicyCheck(before models.PolicyCheckState) models.Policy
 			return models.PolicyCheckPending
 		}
 		return models.PolicyCheckNotRequired
-	case p.Command == PolicyCheck, p.Command == ApprovePolicies && before != models.PolicyCheckPending:
-		// Approving the results of an earlier plan doesn't check the new one.
+	case p.Command == PolicyCheck && p.PolicyCheckResults == nil && (p.Error != nil || p.Failure != ""):
+		return models.PolicyCheckErrored
+	case p.Command == ApprovePolicies && (p.PolicyCheckResults == nil ||
+		before == models.PolicyCheckPending || before == models.PolicyCheckErrored):
+		// Nothing was approved, or only results of an earlier plan.
+		return before
+	case p.Command == PolicyCheck, p.Command == ApprovePolicies:
 		if p.Error != nil || p.Failure != "" {
 			return models.PolicyCheckFailed
 		}

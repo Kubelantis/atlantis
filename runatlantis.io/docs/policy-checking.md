@@ -25,6 +25,8 @@ Each new plan needs its own check. A project whose current plan wasn't checked k
 - another project failed to plan in the same command, because policies are only checked if all plans succeed
 - the user who ran `atlantis plan` isn't allowed to run `policy_check`
 
+A policy check that fails is different from one that can't finish, for example because a policy doesn't compile, a policy set can't be read, conftest can't be downloaded, or another step of the `policy_check` workflow fails. Then it isn't known what the policies say, so `atlantis approve_policies` is refused, even for policy owners. The status is failed and the project can't be applied until you fix the error and run `atlantis plan` again.
+
 ![Policy Check Approval](./images/policy-check-approval.png)
 
 Policy approvals may be cleared either by re-planning, or by issuing the following command:

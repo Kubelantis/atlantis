@@ -71,7 +71,7 @@ type ProjectStatus struct {
 	PlanRisk     *PlanRisk         `json:"planRisk,omitempty"`
 	// PolicyCheck is the state of the policy check of the latest plan. It's
 	// empty if no policies apply to the project.
-	// +kubebuilder:validation:Enum=pending;passed;failed
+	// +kubebuilder:validation:Enum=pending;passed;failed;errored
 	PolicyCheck string `json:"policyCheck,omitempty"`
 }
 

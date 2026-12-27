@@ -299,7 +299,29 @@ func TestAggregateApplyRequirements_ValidateApplyProject(t *testing.T) {
 			wantErr: assert.NoError,
 		},
 		{
-			name: "policy check errored without results",
+			name: "policy check didn't finish",
+			ctx: command.ProjectContext{
+				Log:                logging.NewNoopLogger(t),
+				ApplyRequirements:  []string{valid.PoliciesPassedCommandReq},
+				ProjectPlanStatus:  models.ErroredApplyStatus,
+				ProjectPolicyCheck: models.PolicyCheckErrored,
+			},
+			wantFailure: "The policy check of this project's current plan didn't finish, so it can't be approved. Before running apply, fix the error it reported and run plan again.",
+			wantErr:     assert.NoError,
+		},
+		{
+			name: "policy check didn't finish, recorded without a state",
+			ctx: command.ProjectContext{
+				Log:                 logging.NewNoopLogger(t),
+				ApplyRequirements:   []string{valid.PoliciesPassedCommandReq},
+				ProjectPlanStatus:   models.ErroredPolicyCheckStatus,
+				PolicyCheckRequired: true,
+			},
+			wantFailure: "The policy check of this project's current plan didn't finish, so it can't be approved. Before running apply, fix the error it reported and run plan again.",
+			wantErr:     assert.NoError,
+		},
+		{
+			name: "policies failed",
 			ctx: command.ProjectContext{
 				Log:                logging.NewNoopLogger(t),
 				ApplyRequirements:  []string{valid.PoliciesPassedCommandReq},

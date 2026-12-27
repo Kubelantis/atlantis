@@ -19,8 +19,8 @@ func policyCheckState(project models.ProjectStatus, policySets valid.PolicySets)
 			return models.PolicyCheckFailed
 		}
 		return models.PolicyCheckPassed
-	case models.PolicyCheckFailed:
-		return models.PolicyCheckFailed
+	case models.PolicyCheckFailed, models.PolicyCheckErrored:
+		return project.PolicyCheck
 	case models.PolicyCheckNotRequired:
 		// Records from before the state was stored have only these.
 		switch {
@@ -44,7 +44,7 @@ func combinedPolicyStatus(pullStatus models.PullStatus, policySets valid.PolicyS
 		switch policyCheckState(project, policySets) {
 		case models.PolicyCheckPassed:
 			counts.Success++
-		case models.PolicyCheckFailed:
+		case models.PolicyCheckFailed, models.PolicyCheckErrored:
 			counts.Errored++
 		case models.PolicyCheckPending:
 			status = models.PendingCommitStatus

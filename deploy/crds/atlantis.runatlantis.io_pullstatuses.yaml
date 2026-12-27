@@ -142,6 +142,7 @@ spec:
                       - pending
                       - passed
                       - failed
+                      - errored
                       type: string
                     policyStatus:
                       items:

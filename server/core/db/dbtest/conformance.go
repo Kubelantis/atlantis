@@ -323,6 +323,14 @@ func Run(t *testing.T, newDB Factory) {
 		result := func(name command.Name, required bool, failure string) command.ProjectResult {
 			res := planResult(".", "default", "", false)
 			res.Command, res.PolicyCheckRequired, res.Failure = name, required, failure
+			if name == command.PolicyCheck || name == command.ApprovePolicies {
+				res.PolicyCheckResults = &models.PolicyCheckResults{}
+			}
+			return res
+		}
+		unfinished := func(name command.Name) command.ProjectResult {
+			res := result(name, false, "")
+			res.PolicyCheckResults, res.Error = nil, errors.New("conftest crashed")
 			return res
 		}
 		for i, step := range []struct {
@@ -340,6 +348,14 @@ func Run(t *testing.T, newDB Factory) {
 			{"sha1", result(command.Apply, false, "failed"), models.PolicyCheckPassed},
 			{"sha1", result(command.Apply, false, ""), models.PolicyCheckPassed},
 			{"sha1", result(command.Plan, true, ""), models.PolicyCheckPending},
+			{"sha1", result(command.PolicyCheck, false, ""), models.PolicyCheckPassed},
+			// Approving nothing changes nothing.
+			{"sha1", unfinished(command.ApprovePolicies), models.PolicyCheckPassed},
+			// A check that didn't finish can't be approved.
+			{"sha1", unfinished(command.PolicyCheck), models.PolicyCheckErrored},
+			{"sha1", result(command.ApprovePolicies, false, ""), models.PolicyCheckErrored},
+			{"sha1", unfinished(command.ApprovePolicies), models.PolicyCheckErrored},
+			{"sha1", result(command.Apply, false, "refused"), models.PolicyCheckErrored},
 			{"sha1", result(command.PolicyCheck, false, ""), models.PolicyCheckPassed},
 			// A pass says nothing about the plan of another commit.
 			{"sha2", result(command.Plan, true, ""), models.PolicyCheckPending},
