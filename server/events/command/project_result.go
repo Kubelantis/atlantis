@@ -14,9 +14,9 @@ type ProjectResult struct {
 	Workspace         string
 	ProjectName       string
 	SilencePRComments []string
-	// PolicyCheckPending is true for a successful plan whose policies are to
-	// be checked next.
-	PolicyCheckPending bool `json:"-"`
+	// PolicyCheckRequired is true if the policies of a plan have to be
+	// checked, whether or not the user may run the check.
+	PolicyCheckRequired bool `json:"-"`
 }
 
 // ProjectCommandOutput is the output of a plan/policy_check/apply for a specific project.
@@ -59,6 +59,25 @@ func (p ProjectResult) PolicyStatus() []models.PolicySetStatus {
 		}
 	}
 	return policyStatuses
+}
+
+// PolicyCheck returns the policy check state after this result, given the one
+// before it.
+func (p ProjectResult) PolicyCheck(before models.PolicyCheckState) models.PolicyCheckState {
+	switch {
+	case p.Command == Plan && p.PlanSuccess != nil:
+		if p.PolicyCheckRequired {
+			return models.PolicyCheckPending
+		}
+		return models.PolicyCheckNotRequired
+	case p.Command == PolicyCheck, p.Command == ApprovePolicies && before != models.PolicyCheckPending:
+		// Approving the results of an earlier plan doesn't check the new one.
+		if p.Error != nil || p.Failure != "" {
+			return models.PolicyCheckFailed
+		}
+		return models.PolicyCheckPassed
+	}
+	return before
 }
 
 // PlanRisk returns the risk assessment of a successful plan, or nil.

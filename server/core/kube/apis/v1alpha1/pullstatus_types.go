@@ -69,9 +69,10 @@ type ProjectStatus struct {
 	Status       string            `json:"status"`
 	PolicyStatus []PolicySetStatus `json:"policyStatus,omitempty"`
 	PlanRisk     *PlanRisk         `json:"planRisk,omitempty"`
-	// PolicyCheckPending is true if the policies of the latest plan still have
-	// to be checked.
-	PolicyCheckPending bool `json:"policyCheckPending,omitempty"`
+	// PolicyCheck is the state of the policy check of the latest plan. It's
+	// empty if no policies apply to the project.
+	// +kubebuilder:validation:Enum=pending;passed;failed
+	PolicyCheck string `json:"policyCheck,omitempty"`
 }
 
 // PolicySetStatus mirrors models.PolicySetStatus.

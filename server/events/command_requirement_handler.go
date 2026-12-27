@@ -140,10 +140,10 @@ func (a *DefaultCommandRequirementHandler) validateCommandRequirement(repoDir st
 			if ctx.API && ctx.Pull.Num <= 0 && ctx.RunPolicyChecks && len(ctx.ProjectPolicyStatus) == 0 {
 				return fmt.Sprintf("All policies must pass for project before running %s.", cmd), nil
 			}
-			if ctx.ProjectPolicyCheckPending {
-				return fmt.Sprintf("Policies haven't been checked for the current plan of this project. Run plan for it again before running %s.", cmd), nil
+			if policyCheckMissing(ctx) {
+				return fmt.Sprintf("The policies of this project's current plan haven't been checked. Before running %s, run plan again as a user who is allowed to run policy_check.", cmd), nil
 			}
-			if !ctx.PolicyCleared() {
+			if ctx.ProjectPolicyCheck == models.PolicyCheckFailed || !ctx.PolicyCleared() {
 				return fmt.Sprintf("All policies must pass for project before running %s.", cmd), nil
 			}
 		case raw.MergeableRequirement:
@@ -256,4 +256,19 @@ func (a *DefaultCommandRequirementHandler) hasDiverged(repoDir string, ctx comma
 		return a.WorkingDir.HasDivergedFromPullHead(ctx.Log, repoDir, ctx.RepoRelDir, autoplanWhenModified, ctx.Pull)
 	}
 	return a.WorkingDir.HasDiverged(ctx.Log, repoDir, ctx.RepoRelDir, autoplanWhenModified, ctx.Pull)
+}
+
+// policyCheckMissing returns true if the policies of ctx's current plan weren't
+// checked.
+func policyCheckMissing(ctx command.ProjectContext) bool {
+	switch ctx.ProjectPolicyCheck {
+	case models.PolicyCheckPassed, models.PolicyCheckFailed:
+		return false
+	case models.PolicyCheckNotRequired:
+		// Nothing was recorded, because the plan is from before policy checks
+		// were turned on or before their state was stored.
+		return ctx.PolicyCheckRequired &&
+			(ctx.ProjectPlanStatus == models.PlannedPlanStatus || ctx.ProjectPlanStatus == models.PlannedNoChangesPlanStatus)
+	}
+	return true
 }

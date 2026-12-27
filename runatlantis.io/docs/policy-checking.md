@@ -18,9 +18,12 @@ Enabling "policy checking" in addition to the [mergeable apply requirement](comm
 
 Any failures need to either be addressed in a successive commit, or approved by top-level owner(s) of policies or the owner(s) of the policy set in question. Policy approvals are independent of the approval apply requirement which can coexist in the policy checking workflow. After policies are approved, the apply can proceed.
 
-The `atlantis/policy_check` status covers all projects of the pull request, also those the last command didn't touch. If a project failed its policies, the status stays failed until the policies pass or are approved, or the project is applied.
+The `atlantis/policy_check` status covers all projects of the pull request, also those the last command didn't touch. If a project failed its policies, the status stays failed until the policies pass or are approved.
 
-Policies are only checked if all plans of a command succeed. If one fails, the others stay unchecked: the status isn't successful and they can't be applied until you run `atlantis plan` for them again.
+Each new plan needs its own check. A project whose current plan wasn't checked keeps the status pending and can't be applied until you run `atlantis plan` for it again. This happens if:
+
+- another project failed to plan in the same command, because policies are only checked if all plans succeed
+- the user who ran `atlantis plan` isn't allowed to run `policy_check`
 
 ![Policy Check Approval](./images/policy-check-approval.png)
 

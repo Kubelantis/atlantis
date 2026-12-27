@@ -1091,6 +1091,7 @@ func seedPullStatusFromPlanResult(ctx *command.Context, result *command.Result) 
 				ProjectName:  projectResult.ProjectName,
 				PolicyStatus: projectResult.PolicyStatus(),
 				Status:       projectResult.PlanStatus(),
+				PolicyCheck:  projectResult.PolicyCheck(models.PolicyCheckNotRequired),
 			})
 		case command.PolicyCheck, command.ApprovePolicies:
 			upsertProjectPolicyStatus(ctx.PullStatus, projectResult)
@@ -1104,6 +1105,7 @@ func upsertProjectPolicyStatus(pullStatus *models.PullStatus, result command.Pro
 		RepoRelDir:   result.RepoRelDir,
 		ProjectName:  result.ProjectName,
 		PolicyStatus: result.PolicyStatus(),
+		PolicyCheck:  result.PolicyCheck(models.PolicyCheckNotRequired),
 	}
 	for idx := range pullStatus.Projects {
 		project := &pullStatus.Projects[idx]
@@ -1111,9 +1113,7 @@ func upsertProjectPolicyStatus(pullStatus *models.PullStatus, result command.Pro
 			status.RepoRelDir == project.RepoRelDir &&
 			status.ProjectName == project.ProjectName {
 			project.Status = planStatusAfterPolicyCheck(project.Status, result)
-			if result.Command == command.PolicyCheck {
-				project.PolicyCheckPending = false
-			}
+			project.PolicyCheck = result.PolicyCheck(project.PolicyCheck)
 			project.PolicyStatus = mergePolicyStatuses(project.PolicyStatus, status.PolicyStatus)
 			return
 		}
@@ -1140,6 +1140,7 @@ func upsertProjectStatus(pullStatus *models.PullStatus, status models.ProjectSta
 			status.RepoRelDir == project.RepoRelDir &&
 			status.ProjectName == project.ProjectName {
 			project.Status = status.Status
+			project.PolicyCheck = status.PolicyCheck
 			project.PolicyStatus = mergePolicyStatuses(project.PolicyStatus, status.PolicyStatus)
 			return
 		}

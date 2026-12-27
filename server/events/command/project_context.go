@@ -114,9 +114,11 @@ type ProjectContext struct {
 	PullStatus *models.PullStatus
 	// ProjectPolicyStatus is the status of policy sets of the current project prior to this command.
 	ProjectPolicyStatus []models.PolicySetStatus
-	// ProjectPolicyCheckPending is true if the policies of the current plan
-	// haven't been checked.
-	ProjectPolicyCheckPending bool
+	// ProjectPolicyCheck is the state of the policy check of the current plan.
+	ProjectPolicyCheck models.PolicyCheckState
+	// PolicyCheckRequired is true if the project's policies have to be checked
+	// after a plan, whether or not the user may run the check.
+	PolicyCheckRequired bool
 	// Env is set for every step of the project, from the native inputs. Values
 	// may still contain ${...} references to context; see InputsEnv.
 	Env map[string]string

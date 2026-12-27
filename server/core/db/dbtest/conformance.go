@@ -303,36 +303,53 @@ func Run(t *testing.T, newDB Factory) {
 		_, err := d.UpdatePullWithResults(newPull(1, "sha1"), []command.ProjectResult{res})
 		Ok(t, err)
 
-		status, err := d.UpdatePullWithResults(newPull(1, "sha2"), []command.ProjectResult{planResult(".", "default", "", false)})
+		plan := planResult(".", "default", "", false)
+		plan.PolicyCheckRequired = true
+		status, err := d.UpdatePullWithResults(newPull(1, "sha2"), []command.ProjectResult{plan})
 		Ok(t, err)
 		Equals(t, "alice", status.Projects[0].PolicyStatus[0].Approvals[0].Approver)
+
+		// They don't hold the project back once no policies apply to it.
+		plan.PolicyCheckRequired = false
+		for _, sha := range []string{"sha2", "sha3"} {
+			status, err = d.UpdatePullWithResults(newPull(1, sha), []command.ProjectResult{plan})
+			Ok(t, err)
+			Equals(t, 0, len(status.Projects[0].PolicyStatus))
+		}
 	})
 
-	t.Run("pull status records pending policy checks", func(t *testing.T) {
+	t.Run("pull status records policy checks apart from plans and applies", func(t *testing.T) {
 		d := newDB(t)
-		result := func(name command.Name, pending bool) command.ProjectResult {
+		result := func(name command.Name, required bool, failure string) command.ProjectResult {
 			res := planResult(".", "default", "", false)
-			res.Command, res.PolicyCheckPending = name, pending
+			res.Command, res.PolicyCheckRequired, res.Failure = name, required, failure
 			return res
 		}
 		for i, step := range []struct {
 			sha    string
 			result command.ProjectResult
-			exp    bool
+			exp    models.PolicyCheckState
 		}{
-			{"sha1", result(command.Plan, true), true},
-			// Neither checks the policies of the new plan.
-			{"sha1", result(command.ApprovePolicies, false), true},
-			{"sha1", result(command.Plan, false), true},
-			{"sha1", result(command.PolicyCheck, false), false},
-			{"sha1", result(command.Plan, true), true},
-			{"sha2", result(command.Plan, false), false},
+			{"sha1", result(command.Plan, true, ""), models.PolicyCheckPending},
+			// Approves results of an earlier plan.
+			{"sha1", result(command.ApprovePolicies, false, ""), models.PolicyCheckPending},
+			{"sha1", result(command.PolicyCheck, false, "failed"), models.PolicyCheckFailed},
+			{"sha1", result(command.Apply, false, "refused"), models.PolicyCheckFailed},
+			{"sha1", result(command.Import, false, ""), models.PolicyCheckFailed},
+			{"sha1", result(command.ApprovePolicies, false, ""), models.PolicyCheckPassed},
+			{"sha1", result(command.Apply, false, "failed"), models.PolicyCheckPassed},
+			{"sha1", result(command.Apply, false, ""), models.PolicyCheckPassed},
+			{"sha1", result(command.Plan, true, ""), models.PolicyCheckPending},
+			{"sha1", result(command.PolicyCheck, false, ""), models.PolicyCheckPassed},
+			// A pass says nothing about the plan of another commit.
+			{"sha2", result(command.Plan, true, ""), models.PolicyCheckPending},
+			{"sha2", result(command.Plan, false, ""), models.PolicyCheckNotRequired},
 		} {
 			_, err := d.UpdatePullWithResults(newPull(1, step.sha), []command.ProjectResult{step.result})
 			Ok(t, err)
 			got, err := d.GetPullStatus(newPull(1, step.sha))
 			Ok(t, err)
-			Assert(t, got.Projects[0].PolicyCheckPending == step.exp, "step %d: expected pending %t", i, step.exp)
+			Assert(t, got.Projects[0].PolicyCheck == step.exp, "step %d: expected %q, got %q", i, step.exp, got.Projects[0].PolicyCheck)
 		}
 	})
 

@@ -4,62 +4,56 @@
 package events
 
 import (
-	"slices"
-
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
 )
 
-// policyChecksFailed returns true if the latest policy results recorded for
-// project are neither passing nor approved. Its status alone doesn't tell: a
-// later plan replaces it, but not the policy results.
-func policyChecksFailed(project models.ProjectStatus, policySets valid.PolicySets) bool {
-	switch project.Status {
-	case models.ErroredPolicyCheckStatus:
-		return true
-	case models.PassedPolicyCheckStatus, models.AppliedPlanStatus:
-		return false
+// policyCheckState returns the state of project's policy check. A pass doesn't
+// count if policySets now needs more approvals than were given.
+func policyCheckState(project models.ProjectStatus, policySets valid.PolicySets) models.PolicyCheckState {
+	cleared := command.PoliciesCleared(project.PolicyStatus, policySets)
+	switch project.PolicyCheck {
+	case models.PolicyCheckPassed:
+		if !cleared {
+			return models.PolicyCheckFailed
+		}
+		return models.PolicyCheckPassed
+	case models.PolicyCheckFailed:
+		return models.PolicyCheckFailed
+	case models.PolicyCheckNotRequired:
+		// Records from before the state was stored have only these.
+		switch {
+		case project.Status == models.PassedPolicyCheckStatus:
+			return models.PolicyCheckPassed
+		case project.Status == models.ErroredPolicyCheckStatus,
+			!cleared && project.Status != models.AppliedPlanStatus:
+			return models.PolicyCheckFailed
+		}
+		return models.PolicyCheckNotRequired
 	}
-	return !command.PoliciesCleared(project.PolicyStatus, policySets)
+	return models.PolicyCheckPending
 }
 
 // combinedPolicyStatus returns the policy check status of a pull request,
 // going by all of its recorded projects.
 func combinedPolicyStatus(pullStatus models.PullStatus, policySets valid.PolicySets) (models.CommitStatus, models.ProjectCounts) {
 	counts := models.ProjectCounts{Total: len(pullStatus.Projects)}
-	pending := false
+	status := models.SuccessCommitStatus
 	for _, project := range pullStatus.Projects {
-		switch {
-		case policyChecksFailed(project, policySets):
-			counts.Errored++
-		case project.PolicyCheckPending && project.Status != models.AppliedPlanStatus:
-			pending = true
-		case project.Status == models.PassedPolicyCheckStatus:
+		switch policyCheckState(project, policySets) {
+		case models.PolicyCheckPassed:
 			counts.Success++
+		case models.PolicyCheckFailed:
+			counts.Errored++
+		case models.PolicyCheckPending:
+			status = models.PendingCommitStatus
 		}
 	}
-	switch {
-	case counts.Errored > 0:
-		return models.FailedCommitStatus, counts
-	case pending:
-		return models.PendingCommitStatus, counts
+	if counts.Errored > 0 {
+		status = models.FailedCommitStatus
 	}
-	return models.SuccessCommitStatus, counts
-}
-
-// withPolicyChecksPending returns plan results with those marked whose
-// policies are to be checked. If that doesn't happen, because another project
-// failed to plan or the server stopped, the project isn't taken as passing.
-func withPolicyChecksPending(results []command.ProjectResult, policyCheckCmds []command.ProjectContext) []command.ProjectResult {
-	marked := slices.Clone(results)
-	for i := range marked {
-		result := &marked[i]
-		result.PolicyCheckPending = result.PlanSuccess != nil && slices.ContainsFunc(policyCheckCmds, func(cmd command.ProjectContext) bool {
-			return cmd.Workspace == result.Workspace && cmd.RepoRelDir == result.RepoRelDir && cmd.ProjectName == result.ProjectName
-		})
-	}
-	return marked
+	return status, counts
 }
 
 // PublishRecordedPolicyStatus sets the policy check status after a command

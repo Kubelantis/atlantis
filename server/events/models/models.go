@@ -858,10 +858,29 @@ type ProjectStatus struct {
 	Status ProjectPlanStatus
 	// PlanRisk is the risk assessment of the latest plan, if enabled.
 	PlanRisk *PlanRisk `json:",omitempty"`
-	// PolicyCheckPending is true if the latest plan's policies still have to
-	// be checked, for example because another project failed to plan.
-	PolicyCheckPending bool `json:",omitempty"`
+	// PolicyCheck is the state of the policy check of the latest plan. Unlike
+	// Status, it doesn't change when the project is applied or its plan is
+	// discarded.
+	PolicyCheck PolicyCheckState `json:",omitempty"`
 }
+
+// PolicyCheckState says whether the policies of a project's latest plan were
+// checked.
+type PolicyCheckState string
+
+const (
+	// PolicyCheckNotRequired means that no policies apply to the project. It's
+	// also what records from before this state existed have.
+	PolicyCheckNotRequired PolicyCheckState = ""
+	// PolicyCheckPending means that the policies haven't been checked, also if
+	// the check was skipped.
+	PolicyCheckPending PolicyCheckState = "pending"
+	// PolicyCheckPassed means that the policies passed or were approved.
+	PolicyCheckPassed PolicyCheckState = "passed"
+	// PolicyCheckFailed means that the check errored or that failed policies
+	// need approval.
+	PolicyCheckFailed PolicyCheckState = "failed"
+)
 
 // ProjectPlanStatus is the status of where this project is at in the planning
 // cycle.

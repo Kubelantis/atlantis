@@ -29,7 +29,7 @@ func TestCombinedPolicyStatus_KeepsEarlierFailures(t *testing.T) {
 		}}
 	}
 	result := func(name command.Name, dir string, output command.ProjectCommandOutput) command.ProjectResult {
-		return command.ProjectResult{Command: name, RepoRelDir: dir, Workspace: "default", ProjectCommandOutput: output}
+		return command.ProjectResult{Command: name, RepoRelDir: dir, Workspace: "default", ProjectCommandOutput: output, PolicyCheckRequired: name == command.Plan}
 	}
 	planned := command.ProjectCommandOutput{PlanSuccess: &models.PlanSuccess{TerraformOutput: "Plan: 1 to add, 0 to change, 0 to destroy."}}
 	passed := command.ProjectCommandOutput{PolicyCheckResults: policy(true)}
@@ -56,6 +56,18 @@ func TestCombinedPolicyStatus_KeepsEarlierFailures(t *testing.T) {
 		},
 		"other failed, then planned without a check": {
 			[]command.ProjectResult{result(command.PolicyCheck, b, failed), result(command.Plan, b, planned)}, true,
+			models.PendingCommitStatus, models.ProjectCounts{Success: 1, Total: 2},
+		},
+		"other passed, then planned without a check": {
+			[]command.ProjectResult{result(command.PolicyCheck, b, passed), result(command.Plan, b, planned)}, true,
+			models.PendingCommitStatus, models.ProjectCounts{Success: 1, Total: 2},
+		},
+		"other planned without a check, nothing checked": {
+			[]command.ProjectResult{result(command.Plan, b, planned)}, false,
+			models.PendingCommitStatus, models.ProjectCounts{Total: 1},
+		},
+		"other crashed, then its plan was discarded": {
+			[]command.ProjectResult{result(command.PolicyCheck, b, crashed), result(command.Import, b, command.ProjectCommandOutput{ImportSuccess: &models.ImportSuccess{}})}, true,
 			models.FailedCommitStatus, models.ProjectCounts{Success: 1, Total: 2, Errored: 1},
 		},
 		"other failed, then its apply was refused": {
@@ -72,14 +84,14 @@ func TestCombinedPolicyStatus_KeepsEarlierFailures(t *testing.T) {
 		},
 		"other approved, then its apply failed": {
 			[]command.ProjectResult{result(command.ApprovePolicies, b, approved), result(command.Apply, b, crashed)}, true,
-			models.SuccessCommitStatus, models.ProjectCounts{Success: 1, Total: 2},
+			models.SuccessCommitStatus, models.ProjectCounts{Success: 2, Total: 2},
 		},
 		"other passed, nothing checked": {
 			[]command.ProjectResult{result(command.PolicyCheck, b, passed)}, false,
 			models.SuccessCommitStatus, models.ProjectCounts{Success: 1, Total: 1},
 		},
 		"no policies, nothing checked": {
-			[]command.ProjectResult{result(command.Plan, b, planned)}, false,
+			[]command.ProjectResult{{Command: command.Plan, RepoRelDir: b, Workspace: "default", ProjectCommandOutput: planned}}, false,
 			models.SuccessCommitStatus, models.ProjectCounts{},
 		},
 		"nothing recorded, nothing checked": {nil, false, models.SuccessCommitStatus, models.ProjectCounts{}},
@@ -146,14 +158,18 @@ func TestPolicyStatus_NeverChecked(t *testing.T) {
 		HeadRepo: testdata.GithubRepo, Trigger: command.CommentTrigger,
 	}
 	project := func(name command.Name, dir string) command.ProjectContext {
-		return command.ProjectContext{CommandName: name, RepoRelDir: dir, Workspace: "default"}
+		return command.ProjectContext{CommandName: name, RepoRelDir: dir, Workspace: "default", PolicyCheckRequired: name == command.Plan}
 	}
 	planned := command.ProjectCommandOutput{PlanSuccess: &models.PlanSuccess{TerraformOutput: "Plan: 1 to add, 0 to change, 0 to destroy."}}
 	When(projectCommandRunner.PolicyCheck(Any[command.ProjectContext]())).ThenReturn(command.ProjectCommandOutput{PolicyCheckResults: &models.PolicyCheckResults{}})
+	allowed := true
 	run := func(cmd *events.CommentCommand, planB command.ProjectCommandOutput, dirs ...string) string {
 		var projects []command.ProjectContext
 		for _, dir := range dirs {
-			projects = append(projects, project(command.Plan, dir), project(command.PolicyCheck, dir))
+			projects = append(projects, project(command.Plan, dir))
+			if allowed {
+				projects = append(projects, project(command.PolicyCheck, dir))
+			}
 		}
 		When(projectCommandBuilder.BuildPlanCommands(ctx, cmd)).ThenReturn(projects, nil)
 		When(projectCommandRunner.Plan(project(command.Plan, "a"))).ThenReturn(planned)
@@ -162,16 +178,23 @@ func TestPolicyStatus_NeverChecked(t *testing.T) {
 		planCommandRunner.Run(ctx, cmd)
 		return (*set)[len(*set)-1]
 	}
-	pending := func() []bool {
+	states := func() []models.PolicyCheckState {
 		status, err := dbUpdater.Database.GetPullStatus(ctx.Pull)
 		Ok(t, err)
-		return []bool{status.Projects[0].PolicyCheckPending, status.Projects[1].PolicyCheckPending}
+		return []models.PolicyCheckState{status.Projects[0].PolicyCheck, status.Projects[1].PolicyCheck}
 	}
 
 	Equals(t, "plan failed", run(&events.CommentCommand{Name: command.Plan}, command.ProjectCommandOutput{Error: errors.New("plan failed")}, "a", "b"))
-	Equals(t, []bool{true, false}, pending())
+	Equals(t, []models.PolicyCheckState{models.PolicyCheckPending, ""}, states())
 	Equals(t, "policy_check pending", run(&events.CommentCommand{Name: command.Plan, RepoRelDir: "b"}, planned, "b"))
-	Equals(t, []bool{true, false}, pending())
+	Equals(t, []models.PolicyCheckState{models.PolicyCheckPending, models.PolicyCheckPassed}, states())
 	Equals(t, "policy_check success", run(&events.CommentCommand{Name: command.Plan, RepoRelDir: "a"}, planned, "a"))
-	Equals(t, []bool{false, false}, pending())
+	Equals(t, []models.PolicyCheckState{models.PolicyCheckPassed, models.PolicyCheckPassed}, states())
+
+	// The check is dropped if the user isn't allowed to run it. The earlier
+	// pass doesn't count for the new plan.
+	allowed = false
+	planCommandRunner.FederationMode = true
+	Equals(t, "policy_check pending", run(&events.CommentCommand{Name: command.Plan, RepoRelDir: "a"}, planned, "a"))
+	Equals(t, []models.PolicyCheckState{models.PolicyCheckPending, models.PolicyCheckPassed}, states())
 }

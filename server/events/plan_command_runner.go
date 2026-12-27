@@ -197,7 +197,7 @@ func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
 		result.PlansDeleted = true
 	}
 
-	pullStatus, err := p.dbUpdater.updateDB(ctx, ctx.Pull, withPolicyChecksPending(result.ProjectResults, policyCheckCmds))
+	pullStatus, err := p.dbUpdater.updateDB(ctx, ctx.Pull, result.ProjectResults)
 	if err != nil {
 		p.planPersistenceFailed(ctx, AutoplanCommand{}, projectCmds, result, err)
 		return
@@ -372,7 +372,7 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 	} else if len(projectCmds) == 0 && !cmd.IsForSpecificProject() {
 		pullStatus, err = p.dbUpdater.replaceDB(ctx, pull, result.ProjectResults)
 	} else {
-		pullStatus, err = p.dbUpdater.updateDB(ctx, pull, withPolicyChecksPending(result.ProjectResults, policyCheckCmds))
+		pullStatus, err = p.dbUpdater.updateDB(ctx, pull, result.ProjectResults)
 	}
 	if err != nil {
 		p.planPersistenceFailed(ctx, cmd, projectCmds, result, err)
@@ -481,7 +481,10 @@ func (p *PlanCommandRunner) publishCombinedStatuses(ctx *command.Context, pullSt
 		ctx.Log.Warn("not setting statuses because %s", err)
 		return
 	}
-	reset := !policyChecksFollow || p.updatePendingCommitStatus(ctx, command.PolicyCheck)
+	policyChecksPending := policyChecksFollow || slices.ContainsFunc(pullStatus.Projects, func(project models.ProjectStatus) bool {
+		return project.PolicyCheck == models.PolicyCheckPending
+	})
+	reset := !policyChecksPending || p.updatePendingCommitStatus(ctx, command.PolicyCheck)
 	reset = p.updateCommitStatus(ctx, pullStatus, command.Apply) && reset
 	if reset {
 		p.updateCommitStatus(ctx, pullStatus, command.Plan)

@@ -270,13 +270,54 @@ func TestAggregateApplyRequirements_ValidateApplyProject(t *testing.T) {
 		{
 			name: "policies of the current plan never checked",
 			ctx: command.ProjectContext{
-				Log:                       logging.NewNoopLogger(t),
-				ApplyRequirements:         []string{valid.PoliciesPassedCommandReq},
-				ProjectPolicyStatus:       []models.PolicySetStatus{{PolicySetName: "policy1", Passed: true}},
-				ProjectPolicyCheckPending: true,
+				Log:                 logging.NewNoopLogger(t),
+				ApplyRequirements:   []string{valid.PoliciesPassedCommandReq},
+				ProjectPolicyStatus: []models.PolicySetStatus{{PolicySetName: "policy1", Passed: true}},
+				ProjectPolicyCheck:  models.PolicyCheckPending,
 			},
-			wantFailure: "Policies haven't been checked for the current plan of this project. Run plan for it again before running apply.",
+			wantFailure: "The policies of this project's current plan haven't been checked. Before running apply, run plan again as a user who is allowed to run policy_check.",
 			wantErr:     assert.NoError,
+		},
+		{
+			name: "no policy check recorded for the current plan",
+			ctx: command.ProjectContext{
+				Log:                 logging.NewNoopLogger(t),
+				ApplyRequirements:   []string{valid.PoliciesPassedCommandReq},
+				ProjectPlanStatus:   models.PlannedPlanStatus,
+				PolicyCheckRequired: true,
+			},
+			wantFailure: "The policies of this project's current plan haven't been checked. Before running apply, run plan again as a user who is allowed to run policy_check.",
+			wantErr:     assert.NoError,
+		},
+		{
+			name: "policy checks disabled for the repo",
+			ctx: command.ProjectContext{
+				Log:               logging.NewNoopLogger(t),
+				ApplyRequirements: []string{valid.PoliciesPassedCommandReq},
+				ProjectPlanStatus: models.PlannedPlanStatus,
+			},
+			wantErr: assert.NoError,
+		},
+		{
+			name: "policy check errored without results",
+			ctx: command.ProjectContext{
+				Log:                logging.NewNoopLogger(t),
+				ApplyRequirements:  []string{valid.PoliciesPassedCommandReq},
+				ProjectPlanStatus:  models.ErroredApplyStatus,
+				ProjectPolicyCheck: models.PolicyCheckFailed,
+			},
+			wantFailure: "All policies must pass for project before running apply.",
+			wantErr:     assert.NoError,
+		},
+		{
+			name: "policy check passed",
+			ctx: command.ProjectContext{
+				Log:                logging.NewNoopLogger(t),
+				ApplyRequirements:  []string{valid.PoliciesPassedCommandReq},
+				ProjectPlanStatus:  models.PlannedPlanStatus,
+				ProjectPolicyCheck: models.PolicyCheckPassed,
+			},
+			wantErr: assert.NoError,
 		},
 		{
 			name: "API call without PR still enforces policies_passed requirement",

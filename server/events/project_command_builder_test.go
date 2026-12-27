@@ -4630,6 +4630,7 @@ func TestDefaultProjectCommandBuilder_WithPolicyCheckEnabled_BuildAutoplanComman
 	planCtx := ctxs[0]
 	policyCheckCtx := ctxs[1]
 	Equals(t, command.Plan, planCtx.CommandName)
+	Assert(t, planCtx.PolicyCheckRequired, "the plan must record that its policies have to be checked")
 	Equals(t, valid.NativeWorkflow().Plan.Steps, planCtx.Steps)
 	Equals(t, command.PolicyCheck, policyCheckCtx.CommandName)
 	Equals(t, valid.NativeWorkflow().PolicyCheck.Steps, policyCheckCtx.Steps)

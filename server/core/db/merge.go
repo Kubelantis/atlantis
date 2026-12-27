@@ -22,6 +22,9 @@ func MergePullResults(curr *models.PullStatus, pull models.PullRequest, newResul
 		}
 		if curr != nil {
 			for i := range statuses {
+				if dropsPolicyResults(newResults[i]) {
+					continue
+				}
 				for _, old := range curr.Projects {
 					if sameProject(statuses[i], old) && len(old.PolicyStatus) > 0 {
 						statuses[i].PolicyStatus = old.PolicyStatus
@@ -47,12 +50,10 @@ func MergePullResults(curr *models.PullStatus, pull models.PullRequest, newResul
 			if status := res.PlanStatus(); status != models.ErroredApplyStatus || proj.Status != models.ErroredPolicyCheckStatus {
 				proj.Status = status
 			}
-			if res.PolicyCheckPending {
-				proj.PolicyCheckPending = true
-			} else if res.Command == command.PolicyCheck {
-				proj.PolicyCheckPending = false
-			}
-			if len(proj.PolicyStatus) > 0 {
+			proj.PolicyCheck = res.PolicyCheck(proj.PolicyCheck)
+			if dropsPolicyResults(res) {
+				proj.PolicyStatus = nil
+			} else if len(proj.PolicyStatus) > 0 {
 				for _, newPolicySet := range res.PolicyStatus() {
 					j := slices.IndexFunc(proj.PolicyStatus, func(old models.PolicySetStatus) bool {
 						return old.PolicySetName == newPolicySet.PolicySetName
@@ -101,8 +102,14 @@ func ProjectResultToStatus(p command.ProjectResult) models.ProjectStatus {
 		Status:       p.PlanStatus(),
 		PlanRisk:     p.PlanRisk(),
 
-		PolicyCheckPending: p.PolicyCheckPending,
+		PolicyCheck: p.PolicyCheck(models.PolicyCheckNotRequired),
 	}
+}
+
+// dropsPolicyResults returns true for a plan of a project that no policies
+// apply to any more, so that its old results don't hold it back.
+func dropsPolicyResults(res command.ProjectResult) bool {
+	return res.Command == command.Plan && res.PlanSuccess != nil && !res.PolicyCheckRequired
 }
 
 func sameProject(a, b models.ProjectStatus) bool {
