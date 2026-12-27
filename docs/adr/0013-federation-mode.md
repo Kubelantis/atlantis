@@ -53,7 +53,7 @@ instances:
 - `default_instance` is required and names one instance in the map. It owns its `owned_dirs`, if it has any, plus every directory that matches no other instance's, so every directory has exactly one owner. An explicit match always wins. GitHub must be able to reach it, so it can't have an `address`.
 - An instance's own command and commit status name are `atlantis-<name>`, unless its entry sets another.
 - An instance refuses to start if its name isn't in the map, if `default_instance` is missing, isn't in the map or has an `address`, if two instances share an account, command or status name, or if any `owned_dirs` overlap. `atlantis validate-instances` runs the same checks in CI. The Helm chart runs most of them when it renders, but Helm templates can't detect `owned_dirs` that overlap.
-- Each instance has its own locks, plan store and log store.
+- Each instance has its own locks, plan store and log store. Stores can share a bucket: unless a prefix is set, an instance keeps its plans under `atlantis/<name>/plans` and its job logs under `atlantis/<name>/job-logs`.
 
 ### Identity: one GitHub account per instance
 
