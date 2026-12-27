@@ -30,6 +30,11 @@ func (c *AutoMerger) automerge(ctx *command.Context, pullStatus models.PullStatu
 	}
 
 	if c.Instances != nil {
+		if c.alreadyMerged(ctx) {
+			return
+		}
+		// This comes last, with nothing slow after it: an instance that starts
+		// a command sets its status to pending, which must be seen here.
 		waiting, err := c.Instances.NotDone(ctx.Log, ctx.Pull)
 		if err != nil {
 			ctx.Log.Err("not automerging: %s", err)
@@ -39,15 +44,8 @@ func (c *AutoMerger) automerge(ctx *command.Context, pullStatus models.PullStatu
 			ctx.Log.Info("not automerging because %s", waiting)
 			return
 		}
-		if c.alreadyMerged(ctx) {
-			return
-		}
-	}
-
-	// Comment that we're automerging the pull request.
-	if err := c.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, automergeComment, command.Apply.String()); err != nil {
-		ctx.Log.Err("failed to comment about automerge: %s", err)
-		// Commenting isn't required so continue.
+	} else {
+		c.commentAutomerge(ctx)
 	}
 
 	// Fall back to the server-side default merge method when the comment
@@ -77,6 +75,18 @@ func (c *AutoMerger) automerge(ctx *command.Context, pullStatus models.PullStatu
 		if commentErr := c.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, failureComment, command.Apply.String()); commentErr != nil {
 			ctx.Log.Err("failed to comment about automerge failing: %s", err)
 		}
+		return
+	}
+	if c.Instances != nil {
+		c.commentAutomerge(ctx)
+	}
+}
+
+// commentAutomerge says that the pull request is automerged.
+func (c *AutoMerger) commentAutomerge(ctx *command.Context) {
+	if err := c.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, automergeComment, command.Apply.String()); err != nil {
+		ctx.Log.Err("failed to comment about automerge: %s", err)
+		// Commenting isn't required so continue.
 	}
 }
 

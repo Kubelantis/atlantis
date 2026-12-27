@@ -195,18 +195,176 @@ func TestApply_ResultsNotStored(t *testing.T) {
 	Assert(t, ctx.CommandHasErrors, "expected the command to fail")
 }
 
-func TestUnlock_PullStatusUnreadable(t *testing.T) {
-	setup(t)
-	set := rejectStatuses()
-	pull := models.PullRequest{BaseRepo: testdata.GithubRepo, Num: testdata.Pull.Num, HeadCommit: "abc"}
-	lock := models.ProjectLock{Pull: pull, Workspace: "default", Project: models.Project{Path: "gcp", RepoFullName: pull.BaseRepo.FullName}}
-	locker := lockmocks.NewMockLocker(gomock.NewController(t))
-	expectPullLocks(locker, lock)
-	dlc := events.DefaultDeleteLockCommand{Locker: locker, WorkingDir: mocks.NewMockWorkingDir(), Database: brokenDB{dbUpdater.Database, true}, UnappliedStatusUpdater: commitUpdater}
+// If the apply status can't be replaced, or another instance has merged, nothing
+// may be applied.
+func TestApply_StatusesFailClosed(t *testing.T) {
+	for name, c := range map[string]struct {
+		federation bool
+		rejected   string
+		client     fakeInstanceStatuses
+		applies    int
+		exp        []string
+	}{
+		"accepted":                {true, "", fakeInstanceStatuses{}, 1, []string{"apply pending", "apply success"}},
+		"rejected":                {true, "apply pending", fakeInstanceStatuses{}, 0, []string{"!apply pending", "apply failed"}},
+		"merged by another":       {true, "", fakeInstanceStatuses{merged: []bool{true}}, 0, []string{"apply pending", "apply failed"}},
+		"merge state unreadable":  {true, "", fakeInstanceStatuses{mergedErr: errors.New("forbidden")}, 0, []string{"apply pending", "apply failed"}},
+		"rejected, no federation": {false, "apply pending", fakeInstanceStatuses{}, 1, []string{"!apply pending", "apply success"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vcsClient := setup(t)
+			applyCommandRunner.FederationMode = c.federation
+			autoMerger.Instances = nil
+			if c.federation {
+				autoMerger.Instances = newGate(t, &c.client)
+			}
+			ctx := federationContext(t, command.CommentTrigger)
+			_, err := dbUpdater.Database.UpdatePullWithResults(ctx.Pull, []command.ProjectResult{noChangesPlan})
+			Ok(t, err)
+			cmd := &events.CommentCommand{Name: command.Apply}
+			project := command.ProjectContext{CommandName: command.Apply, RepoRelDir: "gcp", Workspace: "default"}
+			When(projectCommandBuilder.BuildApplyCommands(ctx, cmd)).ThenReturn([]command.ProjectContext{project}, nil)
+			When(projectCommandRunner.Apply(project)).ThenReturn(command.ProjectCommandOutput{ApplySuccess: "applied"})
+			set := rejectStatuses(c.rejected)
 
-	_, err := dlc.DeleteLocksByPull(logging.NewNoopLogger(t), pull.BaseRepo, pull.Num)
-	Ok(t, err)
-	Equals(t, []string{"apply pending"}, *set)
+			applyCommandRunner.Run(ctx, cmd)
+			Equals(t, c.exp, *set)
+			Equals(t, c.applies == 0, ctx.CommandHasErrors)
+			projectCommandRunner.VerifyWasCalled(Times(c.applies)).Apply(Any[command.ProjectContext]())
+			verifyComments(vcsClient, 1)
+		})
+	}
+}
+
+// noChangesPlan is a project whose apply status is successful without an apply.
+var noChangesPlan = command.ProjectResult{Command: command.Plan, RepoRelDir: "gcp", Workspace: "default", ProjectCommandOutput: command.ProjectCommandOutput{
+	PlanSuccess: &models.PlanSuccess{TerraformOutput: "No changes. Your infrastructure matches the configuration."},
+}}
+
+// import and state rm discard the project's plan, so a successful apply status
+// must be gone before they run, and come back only if it's still true.
+func TestImportAndStateRm_StatusesFailClosed(t *testing.T) {
+	imported := command.ProjectCommandOutput{ImportSuccess: &models.ImportSuccess{}, StateRmSuccess: &models.StateRmSuccess{}}
+	failed := command.ProjectCommandOutput{Error: errors.New("no such resource")}
+	for name, c := range map[string]struct {
+		output   command.ProjectCommandOutput
+		recorded string
+		rejected string
+		client   fakeInstanceStatuses
+		broken   bool
+		runs     int
+		errored  bool
+		exp      []string
+	}{
+		"discards the plan":       {output: imported, recorded: "abc", runs: 1, exp: []string{"apply pending", "apply pending"}},
+		"changes nothing":         {output: failed, recorded: "abc", runs: 1, exp: []string{"apply pending", "apply success"}},
+		"rejected":                {output: imported, recorded: "abc", rejected: "apply pending", errored: true, exp: []string{"!apply pending"}},
+		"merged by another":       {output: imported, recorded: "abc", client: fakeInstanceStatuses{merged: []bool{true}}, errored: true, exp: []string{"apply pending", "apply success"}},
+		"not stored":              {output: imported, recorded: "abc", broken: true, runs: 1, errored: true, exp: []string{"apply pending"}},
+		"nothing recorded":        {output: imported, runs: 1},
+		"recorded for old commit": {output: imported, recorded: "old", runs: 1},
+	} {
+		for _, name2 := range []command.Name{command.Import, command.State} {
+			t.Run(name+", "+name2.String(), func(t *testing.T) {
+				vcsClient := setup(t)
+				ctx := federationContext(t, command.CommentTrigger)
+				if c.recorded != "" {
+					pull := ctx.Pull
+					pull.HeadCommit = c.recorded
+					_, err := dbUpdater.Database.UpdatePullWithResults(pull, []command.ProjectResult{noChangesPlan})
+					Ok(t, err)
+				}
+				if c.broken {
+					dbUpdater.Database = brokenDB{Database: dbUpdater.Database}
+				}
+				client := c.client
+				dbUpdater.ApplyStatusGuard = &events.ApplyStatusGuard{Updater: commitUpdater, Instances: newGate(t, &client), Database: dbUpdater.Database}
+				cmd := &events.CommentCommand{Name: name2, SubName: "rm"}
+				project := command.ProjectContext{CommandName: name2, RepoRelDir: "gcp", Workspace: "default"}
+				set := rejectStatuses(c.rejected)
+				var before []string
+				run := func([]Param) ReturnValues { before = slices.Clone(*set); return ReturnValues{c.output} }
+				When(projectCommandBuilder.BuildImportCommands(ctx, cmd)).ThenReturn([]command.ProjectContext{project}, nil)
+				When(projectCommandBuilder.BuildStateRmCommands(ctx, cmd)).ThenReturn([]command.ProjectContext{project}, nil)
+				When(projectCommandRunner.Import(project)).Then(run)
+				When(projectCommandRunner.StateRm(project)).Then(run)
+
+				if name2 == command.Import {
+					importCommandRunner.Run(ctx, cmd)
+					projectCommandRunner.VerifyWasCalled(Times(c.runs)).Import(Any[command.ProjectContext]())
+				} else {
+					stateCommandRunner.Run(ctx, cmd)
+					projectCommandRunner.VerifyWasCalled(Times(c.runs)).StateRm(Any[command.ProjectContext]())
+				}
+				Equals(t, append([]string{}, c.exp...), append([]string{}, *set...))
+				if c.runs > 0 && len(c.exp) > 0 {
+					Equals(t, []string{"apply pending"}, before)
+				}
+				Equals(t, c.errored, ctx.CommandHasErrors)
+				verifyComments(vcsClient, 1)
+			})
+		}
+	}
+}
+
+// unlock and discarding a plan in the UI must not touch anything if the apply
+// status can't be replaced first.
+func TestUnlock_StatusesFailClosed(t *testing.T) {
+	pull := models.PullRequest{BaseRepo: testdata.GithubRepo, Num: testdata.Pull.Num, HeadCommit: "abc"}
+	// The lock can be from an earlier commit than the plan.
+	lockPull := pull
+	lockPull.HeadCommit = "old"
+	lock := models.ProjectLock{Pull: lockPull, Workspace: "default", Project: models.Project{Path: "gcp", RepoFullName: pull.BaseRepo.FullName}}
+	for name, c := range map[string]struct {
+		rejected   string
+		unreadable bool
+		expErr     string
+		exp        []string
+		status     models.ProjectPlanStatus
+	}{
+		"accepted":   {"", false, "", []string{"apply pending", "apply pending"}, models.DiscardedPlanStatus},
+		"rejected":   {"apply pending", false, "setting the apply status to pending: status rejected", []string{"!apply pending"}, models.PlannedNoChangesPlanStatus},
+		"unreadable": {"", true, "reading the pull status: database unreachable", []string{}, models.PlannedNoChangesPlanStatus},
+	} {
+		for _, single := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: ", unlock", true: ", UI"}[single], func(t *testing.T) {
+				setup(t)
+				set := rejectStatuses(c.rejected)
+				database := dbUpdater.Database
+				_, err := database.UpdatePullWithResults(pull, []command.ProjectResult{noChangesPlan})
+				Ok(t, err)
+				locker := lockmocks.NewMockLocker(gomock.NewController(t))
+				id := models.GenerateLockKey(lock.Project, lock.Workspace)
+				if single {
+					locker.EXPECT().GetLock(id).Return(&lock, nil)
+				} else {
+					locker.EXPECT().List().Return(map[string]models.ProjectLock{id: lock}, nil)
+				}
+				if c.expErr == "" {
+					locker.EXPECT().UnlockExact(lock).Return(&lock, nil)
+				}
+				dlc := events.DefaultDeleteLockCommand{
+					Locker: locker, WorkingDir: mocks.NewMockWorkingDir(), Database: database,
+					ApplyStatusGuard: &events.ApplyStatusGuard{Updater: commitUpdater, Database: brokenDB{database, c.unreadable}},
+				}
+
+				if single {
+					_, err = dlc.DeleteLock(logging.NewNoopLogger(t), id)
+				} else {
+					_, err = dlc.DeleteLocksByPull(logging.NewNoopLogger(t), pull.BaseRepo, pull.Num)
+				}
+				if c.expErr == "" {
+					Ok(t, err)
+				} else {
+					ErrContains(t, c.expErr, err)
+				}
+				Equals(t, c.exp, append([]string{}, *set...))
+				recorded, err := database.GetPullStatus(pull)
+				Ok(t, err)
+				Equals(t, c.status, recorded.Projects[0].Status)
+			})
+		}
+	}
 }
 
 func TestPublishRecordedPolicyStatus_AnotherCommit(t *testing.T) {

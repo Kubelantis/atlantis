@@ -41,9 +41,9 @@ type DefaultDeleteLockCommand struct {
 	WorkingDirLocker WorkingDirLocker
 	Database         db.Database
 	PlanStore        planstore.PlanStore
-	// UnappliedStatusUpdater, if set, sets the apply status to pending when a
-	// discarded plan leaves a project unapplied. Used in federation mode.
-	UnappliedStatusUpdater CommitStatusUpdater
+	// ApplyStatusGuard, if set, takes back a successful apply status before
+	// plans are discarded. Used in federation mode.
+	ApplyStatusGuard *ApplyStatusGuard
 }
 
 // errLockChanged is returned when a lock changes while it is being deleted.
@@ -88,6 +88,15 @@ func (l *DefaultDeleteLockCommand) DeleteLock(logger logging.SimpleLogging, id s
 		}
 	}
 
+	if lock.Pull.BaseRepo != (models.Repo{}) {
+		// The commit is left out, because the lock may be from an earlier one.
+		finish, err := l.ApplyStatusGuard.Start(logger, models.PullRequest{Num: lock.Pull.Num, BaseRepo: lock.Pull.BaseRepo})
+		if err != nil {
+			return nil, fmt.Errorf("%w; the lock was kept, try again", err)
+		}
+		defer finish()
+	}
+
 	// Locks from before BaseRepo was recorded cannot be matched to a status.
 	if l.Database != nil && lock.Pull.BaseRepo != (models.Repo{}) {
 		err := l.Database.UpdateProjectStatus(lock.Pull, lock.Workspace, lock.Project.Path, lock.Project.ProjectName, models.DiscardedPlanStatus)
@@ -98,8 +107,6 @@ func (l *DefaultDeleteLockCommand) DeleteLock(logger logging.SimpleLogging, id s
 			return nil, fmt.Errorf("recording the plan as discarded: %w; the lock was kept, try again", err)
 		}
 	}
-
-	l.publishUnapplied(logger, lock.Pull)
 
 	released, err := l.Locker.UnlockExact(*lock)
 	if err != nil {
@@ -170,6 +177,14 @@ func (l *DefaultDeleteLockCommand) DeleteLocksByPull(logger logging.SimpleLoggin
 		}
 	}
 
+	if len(locks) > 0 {
+		finish, err := l.ApplyStatusGuard.Start(logger, pull)
+		if err != nil {
+			return 0, fmt.Errorf("%w; no locks were released, try again", err)
+		}
+		defer finish()
+	}
+
 	for _, lock := range locks {
 		// Locks from before BaseRepo was recorded cannot be matched to a status.
 		if l.Database == nil || lock.Pull.BaseRepo == (models.Repo{}) {
@@ -184,10 +199,6 @@ func (l *DefaultDeleteLockCommand) DeleteLocksByPull(logger logging.SimpleLoggin
 		case err != nil:
 			return 0, fmt.Errorf("recording the plan for dir %q workspace %q as discarded: %w; no locks were released, try again", lock.Project.Path, lock.Workspace, err)
 		}
-	}
-
-	if len(locks) > 0 {
-		l.publishUnapplied(logger, locks[0].Pull)
 	}
 
 	// Every plan is discarded now, so keep going past a failure: the
@@ -233,21 +244,4 @@ func (l *DefaultDeleteLockCommand) DeleteLocksByPull(logger logging.SimpleLoggin
 		return numLocks, &PlanStoreCleanupError{Err: errors.Join(storeErrs...)}
 	}
 	return numLocks, nil
-}
-
-// publishUnapplied updates the apply status after plans of pull were discarded.
-func (l *DefaultDeleteLockCommand) publishUnapplied(logger logging.SimpleLogging, pull models.PullRequest) {
-	if l.UnappliedStatusUpdater == nil || l.Database == nil || pull.BaseRepo == (models.Repo{}) {
-		return
-	}
-	pullStatus, err := l.Database.GetPullStatus(pull)
-	if err != nil {
-		// An earlier successful status may no longer be true.
-		logger.Err("setting the apply status to pending because the pull status can't be read: %s", err)
-		if err := l.UnappliedStatusUpdater.UpdateCombined(logger, pull.BaseRepo, pull, models.PendingCommitStatus, command.Apply); err != nil {
-			logger.Warn("unable to update commit status: %s", err)
-		}
-		return
-	}
-	publishUnapplied(logger, l.UnappliedStatusUpdater, pullStatus)
 }

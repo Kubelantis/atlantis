@@ -4,8 +4,6 @@
 package events
 
 import (
-	"fmt"
-
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/vcs"
 )
@@ -75,11 +73,7 @@ func (v *ImportCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 			Failure: "import cannot run on multiple projects. please specify one project.",
 		}
 	} else {
-		result = runProjectCmds(projectCmds, v.prjCmdRunner.Import)
-	}
-	if err := v.dbUpdater.updateDBForDiscardedPlans(ctx, ctx.Pull, result.ProjectResults); err != nil {
-		result.Error = fmt.Errorf("writing discarded plan status: %w", err)
-		ctx.CommandHasErrors = true
+		result = v.dbUpdater.runDiscarding(ctx, projectCmds, v.prjCmdRunner.Import)
 	}
 	v.pullUpdater.updatePull(ctx, cmd, result)
 }

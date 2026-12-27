@@ -249,8 +249,8 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 		}
 		return
 	}
-	if len(projectCmds) > 0 {
-		a.updatePendingCommitStatus(ctx)
+	if len(projectCmds) > 0 && !a.startApplyStatus(ctx, cmd) {
+		return
 	}
 
 	preApplyPullStatus := ctx.PullStatus
@@ -462,14 +462,40 @@ func (a *ApplyCommandRunner) refreshLivePullIdentity(ctx *command.Context) (mode
 	return livePull, nil
 }
 
-func (a *ApplyCommandRunner) updatePendingCommitStatus(ctx *command.Context) {
+// startApplyStatus sets the apply status to pending and returns whether to go on
+// applying. In federation mode other instances merge on an earlier successful
+// status, so without replacing it nothing may be applied, and neither if one of
+// them has already merged.
+func (a *ApplyCommandRunner) startApplyStatus(ctx *command.Context, cmd *CommentCommand) bool {
+	err := a.updatePendingCommitStatus(ctx)
+	if !a.FederationMode {
+		return true
+	}
+	if err != nil {
+		err = fmt.Errorf("setting the apply status to pending: %w; nothing was applied, because other instances could take an earlier status for the result; try again", err)
+	} else if err = a.autoMerger.Instances.CheckNotMerged(ctx.Log, ctx.Pull); err != nil {
+		err = fmt.Errorf("%w; nothing was applied", err)
+	} else {
+		return true
+	}
+	ctx.CommandHasErrors = true
+	if statusErr := a.commitStatusUpdater.UpdateCombined(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.FailedCommitStatus, command.Apply); statusErr != nil {
+		ctx.Log.Warn("unable to update commit status: %s", statusErr)
+	}
+	a.pullUpdater.updatePull(ctx, cmd, command.Result{Error: err})
+	return false
+}
+
+func (a *ApplyCommandRunner) updatePendingCommitStatus(ctx *command.Context) error {
 	if a.silenceVCSStatusNoProjects {
 		ctx.Log.Debug("silence enabled - not setting pending VCS status")
-		return
+		return nil
 	}
-	if err := a.commitStatusUpdater.UpdateCombined(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.PendingCommitStatus, command.Apply); err != nil {
+	err := a.commitStatusUpdater.UpdateCombined(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.PendingCommitStatus, command.Apply)
+	if err != nil {
 		ctx.Log.Warn("unable to update commit status: %s", err)
 	}
+	return err
 }
 
 func (a *ApplyCommandRunner) ShouldSkipPreWorkflowHooks(ctx *command.Context, cmd *CommentCommand) bool {
@@ -495,30 +521,14 @@ func (a *ApplyCommandRunner) isParallelEnabled(projectCmds []command.ProjectCont
 }
 
 func (a *ApplyCommandRunner) updateCommitStatus(ctx *command.Context, pullStatus models.PullStatus) {
-	var numSuccess int
-	var numErrored int
-	var numNoChanges int
-	status := models.SuccessCommitStatus
-
-	numNoChanges = pullStatus.StatusCount(models.PlannedNoChangesPlanStatus)
-	numSuccess = pullStatus.StatusCount(models.AppliedPlanStatus) + numNoChanges
-	numErrored = pullStatus.StatusCount(models.ErroredApplyStatus)
-
-	if numErrored > 0 {
-		status = models.FailedCommitStatus
-	} else if numSuccess < len(pullStatus.Projects) {
-		// If there are plans that haven't been applied yet, we'll use a pending
-		// status.
-		status = models.PendingCommitStatus
-	}
-
+	status, counts := combinedApplyStatus(pullStatus)
 	if err := a.commitStatusUpdater.UpdateCombinedCount(
 		ctx.Log,
 		ctx.Pull.BaseRepo,
 		ctx.Pull,
 		status,
 		command.Apply,
-		models.ProjectCounts{Success: numSuccess, Total: len(pullStatus.Projects), Errored: numErrored, NoChanges: numNoChanges},
+		counts,
 	); err != nil {
 		ctx.Log.Warn("unable to update commit status: %s", err)
 	}

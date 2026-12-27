@@ -41,9 +41,20 @@ type fakeInstanceStatuses struct {
 	// merged are the answers of successive PullIsMerged calls.
 	merged []bool
 	commit string
+	// calls, if set, records the calls in order.
+	calls *[]string
+	// mergedErr is returned by PullIsMerged.
+	mergedErr error
+}
+
+func (f *fakeInstanceStatuses) called(name string) {
+	if f.calls != nil {
+		*f.calls = append(*f.calls, name)
+	}
 }
 
 func (f *fakeInstanceStatuses) LatestStatuses(_ logging.SimpleLogging, _ models.Repo, commit string, contexts []string) (map[string]models.ReportedStatus, error) {
+	f.called("read statuses")
 	f.commit = commit
 	found := map[string]models.ReportedStatus{}
 	for context, status := range f.statuses {
@@ -55,8 +66,9 @@ func (f *fakeInstanceStatuses) LatestStatuses(_ logging.SimpleLogging, _ models.
 }
 
 func (f *fakeInstanceStatuses) PullIsMerged(logging.SimpleLogging, models.PullRequest) (bool, error) {
+	f.called("read merged")
 	if len(f.merged) == 0 {
-		return false, nil
+		return false, f.mergedErr
 	}
 	merged := f.merged[0]
 	f.merged = f.merged[1:]
@@ -146,8 +158,8 @@ func TestApplyWithAutoMerge_WaitsForAllInstances(t *testing.T) {
 		"another isn't done":          {client: pending, comments: 1},
 		"statuses unreadable":         {client: unreadable, comments: 1},
 		"already merged":              {client: mergedBefore, comments: 1},
-		"merged by another meanwhile": {client: mergedMeanwhile, mergeErr: errors.New("405"), merges: 1, comments: 2},
-		"merge refused":               {client: mergeRefused, mergeErr: errors.New("405"), merges: 1, comments: 3},
+		"merged by another meanwhile": {client: mergedMeanwhile, mergeErr: errors.New("405"), merges: 1, comments: 1},
+		"merge refused":               {client: mergeRefused, mergeErr: errors.New("405"), merges: 1, comments: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			vcsClient, modelPull := setupApplyWithAutoMerge(t)
@@ -168,6 +180,28 @@ func TestApplyWithAutoMerge_WaitsForAllInstances(t *testing.T) {
 			vcsClient.VerifyWasCalled(Times(c.comments)).CreateComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[string](), Any[string]())
 		})
 	}
+}
+
+// Another instance can start a command at any time, so the statuses must be read
+// right before the merge.
+func TestAutomerge_ReadsStatusesLast(t *testing.T) {
+	vcsClient, modelPull := setupApplyWithAutoMerge(t)
+	modelPull.HeadCommit = "abc"
+	When(eventParsing.ParseGithubPull(Any[logging.SimpleLogging](), Any[*github.PullRequest]())).ThenReturn(modelPull, modelPull.BaseRepo, testdata.GithubRepo, nil)
+	_, err := dbUpdater.Database.UpdatePullWithResults(modelPull, nil)
+	Ok(t, err)
+	var calls []string
+	client := allDone()
+	client.calls = &calls
+	autoMerger.Instances = newGate(t, client)
+	When(vcsClient.MergePull(Any[logging.SimpleLogging](), Any[models.PullRequest](), Any[models.PullRequestOptions]())).
+		Then(func([]Param) ReturnValues { calls = append(calls, "merge"); return ReturnValues{nil} })
+	When(vcsClient.CreateComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[string](), Any[string]())).
+		Then(func([]Param) ReturnValues { calls = append(calls, "comment"); return ReturnValues{nil} })
+
+	ch.RunCommentCommand(testdata.GithubRepo, &testdata.GithubRepo, nil, testdata.User, testdata.Pull.Num, &events.CommentCommand{Name: command.Apply})
+
+	Equals(t, []string{"comment", "read merged", "read statuses", "merge", "comment"}, calls)
 }
 
 // recordStatuses returns the combined statuses in the order they're set, like
@@ -253,8 +287,8 @@ func TestDiscardedPlans_ResetApplyStatus(t *testing.T) {
 			set := recordStatuses()
 			exp := []string{}
 			if federationMode {
-				dbUpdater.UnappliedStatusUpdater = commitUpdater
-				exp = []string{"apply pending"}
+				dbUpdater.ApplyStatusGuard = &events.ApplyStatusGuard{Updater: commitUpdater, Database: dbUpdater.Database}
+				exp = []string{"apply pending", "apply pending"}
 			}
 			pull := models.PullRequest{BaseRepo: testdata.GithubRepo, State: models.OpenPullState, Num: testdata.Pull.Num, HeadCommit: "abc"}
 			_, err := dbUpdater.Database.UpdatePullWithResults(pull, []command.ProjectResult{noChanges})
@@ -281,11 +315,11 @@ func TestDiscardedPlans_ResetApplyStatus(t *testing.T) {
 		lock := models.ProjectLock{Pull: pull, Workspace: events.DefaultWorkspace, Project: models.Project{Path: "gcp", RepoFullName: pull.BaseRepo.FullName}}
 		locker := lockmocks.NewMockLocker(gomock.NewController(t))
 		expectPullLocks(locker, lock)
-		dlc := events.DefaultDeleteLockCommand{Locker: locker, WorkingDir: mocks.NewMockWorkingDir(), Database: db, UnappliedStatusUpdater: commitUpdater}
+		dlc := events.DefaultDeleteLockCommand{Locker: locker, WorkingDir: mocks.NewMockWorkingDir(), Database: db, ApplyStatusGuard: &events.ApplyStatusGuard{Updater: commitUpdater, Database: db}}
 
 		_, err = dlc.DeleteLocksByPull(logger, pull.BaseRepo, pull.Num)
 		Ok(t, err)
-		Equals(t, []string{"apply pending"}, *set)
+		Equals(t, []string{"apply pending", "apply pending"}, *set)
 	})
 }
 

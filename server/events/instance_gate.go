@@ -68,24 +68,19 @@ func (g *InstanceGate) NotDone(logger logging.SimpleLogging, pull models.PullReq
 	return "", nil
 }
 
-// publishUnapplied sets the apply status to pending if a project isn't
-// applied. Discarding a plan can leave an earlier successful status behind,
-// which the other instances would take as done.
-func publishUnapplied(logger logging.SimpleLogging, updater CommitStatusUpdater, pullStatus *models.PullStatus) {
-	if updater == nil || pullStatus == nil {
-		return
+// CheckNotMerged returns an error if pull is merged or that can't be read.
+// Another instance may have merged it just before this instance's status became
+// pending. A nil gate checks nothing.
+func (g *InstanceGate) CheckNotMerged(logger logging.SimpleLogging, pull models.PullRequest) error {
+	if g == nil {
+		return nil
 	}
-	noChanges := pullStatus.StatusCount(models.PlannedNoChangesPlanStatus)
-	counts := models.ProjectCounts{
-		Success:   pullStatus.StatusCount(models.AppliedPlanStatus) + noChanges,
-		Total:     len(pullStatus.Projects),
-		Errored:   pullStatus.StatusCount(models.ErroredApplyStatus),
-		NoChanges: noChanges,
+	merged, err := g.Client.PullIsMerged(logger, pull)
+	if err != nil {
+		return fmt.Errorf("checking whether another instance has merged the pull request: %w", err)
 	}
-	if counts.Success == counts.Total || counts.Errored > 0 {
-		return
+	if merged {
+		return errors.New("another instance has merged the pull request")
 	}
-	if err := updater.UpdateCombinedCount(logger, pullStatus.Pull.BaseRepo, pullStatus.Pull, models.PendingCommitStatus, command.Apply, counts); err != nil {
-		logger.Warn("unable to update commit status: %s", err)
-	}
+	return nil
 }

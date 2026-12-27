@@ -880,8 +880,9 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	}
 	if federationScope != nil {
 		commitStatusUpdater.Instance = federationScope.Instance.Name
-		dbUpdater.UnappliedStatusUpdater = commitStatusUpdater
-		deleteLockCommand.UnappliedStatusUpdater = commitStatusUpdater
+		applyStatusGuard := &events.ApplyStatusGuard{Updater: commitStatusUpdater, Instances: instanceGate, Database: database}
+		dbUpdater.ApplyStatusGuard = applyStatusGuard
+		deleteLockCommand.ApplyStatusGuard = applyStatusGuard
 	}
 
 	pullUpdater := &events.PullUpdater{

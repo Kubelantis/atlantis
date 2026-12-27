@@ -336,6 +336,17 @@ status might be out of date. If GitHub rejects a status update, the instance doe
 start the plan, or reports it as failed, and says so in a comment. Run `plan` again once
 GitHub accepts updates.
 
+The same goes for commands that can make a successful apply status wrong. `apply`,
+`import`, `state rm`, `unlock` and discarding a plan in the web UI first set the apply
+status to pending. If GitHub rejects that, nothing is changed and the reply says so.
+`apply`, `import` and `state rm` also stop if another instance has already merged the
+pull request.
+
+An instance reads all statuses right before it merges, but a command that starts in the
+same moment can still be missed. To close that gap, have GitHub
+[require the apply checks](#block-merging-before-apply), so that it refuses the merge
+itself.
+
 ## Troubleshooting
 
 | Problem | Cause |

@@ -43,10 +43,6 @@ func (v *StateCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	if ctx.CommandSkipped {
 		return
 	}
-	if err := v.dbUpdater.updateDBForDiscardedPlans(ctx, ctx.Pull, result.ProjectResults); err != nil {
-		result.Error = fmt.Errorf("writing discarded plan status: %w", err)
-		ctx.CommandHasErrors = true
-	}
 	v.pullUpdater.updatePull(ctx, cmd, result)
 }
 
@@ -62,7 +58,7 @@ func (v *StateCommandRunner) runRm(ctx *command.Context, cmd *CommentCommand) co
 		ctx.CommandSkipped = true
 		return command.Result{}
 	}
-	return runProjectCmds(projectCmds, v.prjCmdRunner.StateRm)
+	return v.dbUpdater.runDiscarding(ctx, projectCmds, v.prjCmdRunner.StateRm)
 }
 
 func (v *StateCommandRunner) ShouldSkipPreWorkflowHooks(ctx *command.Context, cmd *CommentCommand) bool {
