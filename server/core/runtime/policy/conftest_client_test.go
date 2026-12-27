@@ -386,6 +386,8 @@ func TestFoundViolations(t *testing.T) {
 		"sarif":       "{\"version\":\"2.1.0\",\"$schema\":",
 		"color":       "\x1b[31mFAIL\x1b[0m - in.json - main - no a\n\n\x1b[31m1 test, 0 passed, 0 warnings, 1 failure, 0 exceptions\x1b[0m\n",
 		"trace":       "file: in.json | query: data.main.deny\nTRAC   Enter data.main.deny\nFAIL - in.json - main - no a\n",
+		"trace only":  "file: in.json | query: data.main.deny\nTRAC   Enter data.main.deny\nTRAC   | Redo data.main.deny = _\n",
+		"print":       "PRNT   p.rego:3: Error: printed by the policy\n\nFAIL - in.json - main - no a\n",
 		"message":     "FAIL - in.json - main - bad\nError: this is part of the message\n",
 	} {
 		Assert(t, foundViolations(output, exit1), "%s has violations", name)
@@ -393,15 +395,21 @@ func TestFoundViolations(t *testing.T) {
 	for name, output := range map[string]string{
 		"parse error":    "Error: running test: load: loading policies: load: 1 error occurred during loading:\nbad/p.rego:2: rego_parse_error: unexpected eof token\n\tdeny[ {\n",
 		"missing policy": "Error: running test: load: loading policies: load: 1 error occurred during loading: stat nope: no such file or directory\n",
+		"quoted policy":  "Error: running test: load: loading policies: load: 1 error occurred during loading: p.rego:7: rego_parse_error: unexpected in keyword\n\tFAIL - in.json - main - 1 test, 0 passed ]\nFAIL - in.json\n",
 		"unknown flag":   "Error: unknown flag: --nope\n",
 		"no output":      "",
+		"blank output":   "\n",
+		"out of memory":  "fatal error: failed to reserve page summary memory\n\nruntime stack:\n",
+		"late crash":     "runtime: out of memory\nfatal error: out of memory\n\ngoroutine 1 [running]:\n",
 		"panic":          "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation]\n\ngoroutine 1 [running]:\n",
 	} {
 		Assert(t, !foundViolations(output, exit1), "%s has no violations", name)
 	}
 
-	killed := exec.Command("sh", "-c", "kill -9 $$").Run()
-	Assert(t, !foundViolations("FAIL - in.json - main - no a\n", killed), "a killed conftest didn't check everything")
+	for script, exp := range map[string]bool{"exit 1": true, "exit 2": true, "exit 126": false, "exit 127": false, "kill -9 $$": false} {
+		err := exec.Command("sh", "-c", script).Run()
+		Equals(t, exp, foundViolations("FAIL - in.json - main - no a\n", err))
+	}
 }
 
 func TestConftestTestCommandArgs_build(t *testing.T) {

@@ -458,20 +458,27 @@ func getDefaultVersion() (*version.Version, error) {
 	return wrappedVersion, nil
 }
 
-// conftestResults matches the results that conftest prints in any of its output
-// formats: stdout, json, sarif, tap, table, junit, github and azuredevops. They
-// can come after traces or output of print() in a policy.
-var conftestResults = regexp.MustCompile(`(?m)^(WARN|FAIL|EXCP) |\d+ tests?, \d+ passed|^\[\s*\{|^\{"version"|^(not )?ok \d|^(┌|\+-)|^<testsuites|^::(group|error)|^##(\[|vso)`)
-
 // foundViolations returns true if conftest failed because it found violations.
-// It exits with the same code if it couldn't check the policies, for example
-// because they don't compile, but then prints an error and no results. Output
-// that isn't recognized counts as such an error, which can't be approved.
+// If it can't check the policies, for example because they don't compile, it
+// exits with the same code but prints only an error, which can't be approved.
+//
+// This looks for the error, not for results: every conftest error starts with
+// "Error: ", but results depend on the output format, and --trace omits them.
 func foundViolations(output string, cmdErr error) bool {
-	if exitErr := (*exec.ExitError)(nil); errors.As(cmdErr, &exitErr) && !exitErr.Exited() {
-		return false // killed
+	if exitErr, ok := errors.AsType[*exec.ExitError](cmdErr); ok {
+		// Violations exit with 1, or with 2 if --fail-on-warn is set. Anything
+		// else, such as 127 or -1 for a killed process, isn't from conftest.
+		if code := exitErr.ExitCode(); code != 1 && code != 2 {
+			return false
+		}
 	}
-	return !strings.HasPrefix(output, "Error: ") && conftestResults.MatchString(output)
+	if strings.TrimSpace(output) == "" || strings.HasPrefix(output, "Error: ") {
+		return false
+	}
+	// Go exits with 2 after a crash, and prints the stacks of its goroutines.
+	crashed := strings.HasPrefix(output, "panic: ") || strings.HasPrefix(output, "fatal error: ") ||
+		strings.Contains(output, "\ngoroutine ")
+	return !crashed
 }
 
 // hasFailures checks whether any conftest policies have failed
