@@ -39,6 +39,8 @@ main      atlantis-main  atlantis-main[bot]  ^aws/ (everything else)
 Every instance also answers to "atlantis".
 
 Automerge: off.
+
+SHA-256: 9f74030f7f89778a06310e7911688b269ddc3f4f66bbfe4ebaae8c7c27a2f82f
 `, out)
 
 	out, err = run("automerge: { enabled: true, method: squash, disable_label: hold }\ndefault_instance: a\ninstances:\n  a: { bot: app-a }\n")

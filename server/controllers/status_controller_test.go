@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/runatlantis/atlantis/server/controllers"
+	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/events"
 	"github.com/runatlantis/atlantis/server/logging"
 	. "github.com/runatlantis/atlantis/testing"
@@ -37,6 +39,21 @@ func TestStatusController_Startup(t *testing.T) {
 	Ok(t, err)
 	Equals(t, false, result.ShuttingDown)
 	Equals(t, 0, result.InProgressOps)
+}
+
+func TestStatusController_InstallationMap(t *testing.T) {
+	d := &controllers.StatusController{Logger: logging.NewNoopLogger(t), Drainer: &events.Drainer{}, AtlantisVersion: "1.0.0"}
+	get := func() string {
+		w := httptest.NewRecorder()
+		d.Get(w, httptest.NewRequest("GET", "/status", nil))
+		return w.Body.String()
+	}
+	Assert(t, !strings.Contains(get(), "installation_map"), "only federation mode has a map")
+
+	d.InstallationMap = &federation.Revision{Instance: "gcp", SHA256: "abc"}
+	var result controllers.StatusResponse
+	Ok(t, json.Unmarshal([]byte(get()), &result))
+	Equals(t, d.InstallationMap, result.InstallationMap)
 }
 
 func TestStatusController_InProgress(t *testing.T) {

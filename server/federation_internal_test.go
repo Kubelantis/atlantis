@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/mitchellh/go-homedir"
+	"github.com/uber-go/tally/v4/prometheus"
 
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/federation"
@@ -195,9 +196,10 @@ func TestNewServer_Federation(t *testing.T) {
 	host, err := testdata.GithubAppTestServer(t)
 	Ok(t, err)
 
+	metricsConfig := ""
 	newServer := func(instance string, credentials UserConfig) (*Server, error) {
 		repoConfig := filepath.Join(t.TempDir(), "repos.yaml")
-		Ok(t, os.WriteFile(repoConfig, []byte("instance: "+instance+"\n"), 0o600))
+		Ok(t, os.WriteFile(repoConfig, []byte("instance: "+instance+"\n"+metricsConfig), 0o600))
 		return NewServer(UserConfig{
 			DataDir:             t.TempDir(),
 			AtlantisURL:         "http://example.com",
@@ -212,6 +214,7 @@ func TestNewServer_Federation(t *testing.T) {
 			WriteGitCreds:       true,
 			AllowCommands:       "plan",
 			RepoConfig:          repoConfig,
+			StatsNamespace:      "atlantis",
 			InstanceConfig:      writeInstallationMap(t, "shared_command: atlantis\n"+testInstallationMap),
 		}, Config{
 			KubeClient:      kubedbtest.FakeClient(t),
@@ -220,8 +223,21 @@ func TestNewServer_Federation(t *testing.T) {
 	}
 
 	app := UserConfig{GithubAppID: 1, GithubAppKey: testdata.PrivateKey}
+	metricsConfig = "metrics: { prometheus: { endpoint: /metrics } }\n"
 	s, err := newServer("main", app)
 	Ok(t, err)
+	metricsConfig = ""
+	installation, err := federation.Parse([]byte("shared_command: atlantis\n" + testInstallationMap))
+	Ok(t, err)
+	for name, handler := range map[string]http.HandlerFunc{"healthz": s.Healthz, "status": s.StatusController.Get} {
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		Assert(t, strings.Contains(w.Body.String(), `"sha256": "`+installation.Hash()+`"`), "%s must have the hash of the map: %s", name, w.Body)
+	}
+	Ok(t, s.StatsCloser.Close()) // Flushes.
+	metricsResponse := httptest.NewRecorder()
+	s.StatsReporter.(prometheus.Reporter).HTTPHandler().ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	Assert(t, strings.Contains(metricsResponse.Body.String(), `atlantis_federation_installation_map_info{federation_instance="main",sha256="`+installation.Hash()+`"} 1`), "the metrics must have the hash of the map")
 	controller := s.VCSEventsController
 	Assert(t, controller.Federation != nil && controller.Federation.Map.IsInstanceLogin("atlantis-gcp[bot]"), "commands from other instances' apps must be ignored")
 	Assert(t, controller.CommentParser.Parse("atlantis plan", models.Github).Command.IsShared(), "the shared command must be answered")

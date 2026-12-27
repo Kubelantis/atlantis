@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/tls"
 	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/db"
 	"github.com/runatlantis/atlantis/server/core/drift"
+	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/core/logstore"
 	"github.com/runatlantis/atlantis/server/core/planrisk"
 	"github.com/runatlantis/atlantis/server/core/terraform/tfclient"
@@ -143,6 +145,10 @@ type Server struct {
 	EnableProfilingAPI             bool
 	database                       db.Database
 	logStore                       logstore.LogStore
+
+	// InstallationMap is the revision of the installation map, or nil without
+	// federation mode.
+	InstallationMap *federation.Revision
 }
 
 // Config holds config for server that isn't passed in by the user.
@@ -255,6 +261,13 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 
 	if err != nil {
 		return nil, fmt.Errorf("instantiating metrics scope: %w", err)
+	}
+	var installationMap *federation.Revision
+	if federationScope != nil {
+		revision := federationScope.Revision()
+		revision.Report(statsScope)
+		logger.Info("instance %q uses the installation map with sha256 %s", revision.Instance, revision.SHA256)
+		installationMap = &revision
 	}
 
 	kubeRT, err := newKubeRuntime(userConfig, config.KubeClient, logger, statsScope)
@@ -707,6 +720,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		Logger:          logger,
 		Drainer:         drainer,
 		AtlantisVersion: config.AtlantisVersion,
+		InstallationMap: installationMap,
 	}
 	preWorkflowHooksCommandRunner := &events.DefaultPreWorkflowHooksCommandRunner{
 		VCSClient:        vcsClient,
@@ -1219,6 +1233,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	}
 
 	server := &Server{
+		InstallationMap:                installationMap,
 		AtlantisVersion:                config.AtlantisVersion,
 		AtlantisURL:                    parsedURL,
 		Router:                         underlyingRouter,
@@ -1557,7 +1572,7 @@ func mkSubDir(parentDir string, subDir string) (string, error) {
 // Suitable for K8s liveness probes (should not depend on external services).
 func (s *Server) Healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(healthzData) // nolint: errcheck
+	w.Write(s.healthData()) // nolint: errcheck
 }
 
 // Readyz reports whether this replica should receive traffic: 503 while it
@@ -1574,7 +1589,7 @@ func (s *Server) Readyz(w http.ResponseWriter, _ *http.Request) {
 			w.Write(fmt.Appendf(nil, `{"status":%q}`, reason)) // nolint: errcheck
 			return
 		}
-		w.Write(healthzData) // nolint: errcheck
+		w.Write(s.healthData()) // nolint: errcheck
 		return
 	}
 	if s.database != nil {
@@ -1584,12 +1599,20 @@ func (s *Server) Readyz(w http.ResponseWriter, _ *http.Request) {
 			return
 		}
 	}
-	w.Write(healthzData) // nolint: errcheck
+	w.Write(s.healthData()) // nolint: errcheck
 }
 
-var healthzData = []byte(`{
-  "status": "ok"
-}`)
+// healthData is the response of a healthy server.
+func (s *Server) healthData() []byte {
+	data, err := json.MarshalIndent(struct {
+		Status          string               `json:"status"`
+		InstallationMap *federation.Revision `json:"installation_map,omitempty"`
+	}{"ok", s.InstallationMap}, "", "  ")
+	if err != nil {
+		return []byte(`{"status":"ok"}`)
+	}
+	return data
+}
 
 func (s *Server) GetSSLCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	certStat, err := os.Stat(s.SSLCertFile)

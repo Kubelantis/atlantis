@@ -308,13 +308,42 @@ directory to another instance:
 
 1. Apply or `unlock` the plans for the directory.
 1. Change the map and upgrade every instance. Don't plan or apply the directory until
-   that's done, because two instances could own it in between.
+   [all of them have the new map](#check-that-every-instance-has-the-same-map), because
+   two instances could own it in between.
 1. Comment `atlantis plan -d <dir>` on the pull requests that change it.
 
 To add an instance, first create its account and install it, then upgrade the others. Until
 it's running, its directories aren't planned and automerge waits for its statuses. To
 remove one, take it out of the map, upgrade the others, and then uninstall it. Also
 remove its required checks from the repository.
+
+### Check that every instance has the same map
+
+Instances don't compare their maps, so one that missed an upgrade keeps running with the
+old one. Two instances could then own the same directory, or none. To find that, each
+instance publishes a SHA-256 hash of its map:
+
+- as the metric `atlantis_federation_installation_map_info`, which is always 1 and has
+  the labels `sha256` and `federation_instance`, where `aws-prod` is written `aws_prod`
+- as `installation_map` in the responses of `/healthz`, `/readyz` and `/status`
+- in its log when it starts
+
+`atlantis validate-instances installation.yaml` prints the hash that a map will have. It
+covers what the map means, not the file: comments, formatting, order and defaults that are
+written out don't change it.
+
+If one Prometheus scrapes all instances, this alert reports maps that still differ after
+an upgrade should be finished:
+
+```yaml
+- alert: AtlantisInstallationMapsDiffer
+  expr: count(count by (sha256) (atlantis_federation_installation_map_info)) > 1
+  for: 15m
+```
+
+If it also scrapes instances that serve other repositories with another map, limit the
+expression to those that belong together, for example by `namespace`. Instances that aren't
+running or aren't scraped don't show up.
 
 ## Automerge
 

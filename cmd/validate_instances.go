@@ -27,7 +27,7 @@ func (v *ValidateInstancesCmd) Init() *cobra.Command {
 		Use:   "validate-instances <file>",
 		Short: "Check a federation mode installation map",
 		Long: `Checks the installation map that federation mode instances share, and prints
-who owns what. It applies the rules every instance applies at startup, so run
+who owns what and the map's hash. It applies the rules every instance applies at startup, so run
 it in CI for changes to the map. It doesn't contact GitHub.`,
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
@@ -68,5 +68,6 @@ func (v *ValidateInstancesCmd) run(file string) error {
 		}
 	}
 	fmt.Fprintf(v.Stdout, "\nAutomerge: %s.\n", automerge)
+	fmt.Fprintf(v.Stdout, "\nSHA-256: %s\n", m.Hash())
 	return nil
 }
