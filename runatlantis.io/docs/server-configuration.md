@@ -1206,6 +1206,9 @@ reports a plan, policy check and apply status on every pull request, and an inst
 - With [`--gh-allow-mergeable-bypass-apply`](#gh-allow-mergeable-bypass-apply), the
   `mergeable` requirement ignores the other instances' apply checks too, but not their
   plan or policy checks.
+- An [external store](#enable-external-stores) without a `prefix` uses
+  `atlantis/<instance>/plans` or `atlantis/<instance>/job-logs`, so that instances can
+  share a bucket.
 
 ### `--job-log-dir`
 

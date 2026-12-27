@@ -53,7 +53,7 @@ func newPlanStore(userConfig UserConfig, globalCfg valid.GlobalCfg, logger loggi
 		if cfg.Type != "s3" {
 			return nil, fmt.Errorf("unsupported plan store type %q", cfg.Type)
 		}
-		logger.Info("initializing S3 plan store (bucket=%s, region=%s)", cfg.S3.Bucket, cfg.S3.Region)
+		logger.Info("initializing S3 plan store (bucket=%s, prefix=%s, region=%s)", cfg.S3.Bucket, cfg.S3.Prefix, cfg.S3.Region)
 		store, err := runtime.NewS3PlanStore(objstoreConfig(cfg.S3), logger)
 		if err != nil {
 			return nil, fmt.Errorf("initializing S3 plan store: %w", err)

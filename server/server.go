@@ -248,6 +248,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 
 	if federationScope != nil {
 		userConfig = withFederationSettings(userConfig, federationScope)
+		globalCfg = withInstanceStorePrefixes(globalCfg, federationScope)
 	}
 
 	statsScope, statsReporter, closer, err := metrics.NewScope(globalCfg.Metrics, logger, userConfig.StatsNamespace)

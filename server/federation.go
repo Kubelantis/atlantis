@@ -89,6 +89,21 @@ func withFederationSettings(userConfig UserConfig, scope *federation.Scope) User
 	return userConfig
 }
 
+// withInstanceStorePrefixes returns globalCfg with a prefix of the instance's
+// own for each external store that has none, so that instances can share a
+// bucket. The Helm chart has the same defaults.
+func withInstanceStorePrefixes(globalCfg valid.GlobalCfg, scope *federation.Scope) valid.GlobalCfg {
+	for prefix, kind := range map[*string]string{
+		&globalCfg.ExternalStores.PlanStore.S3.Prefix: "plans",
+		&globalCfg.ExternalStores.LogStore.S3.Prefix:  "job-logs",
+	} {
+		if strings.Trim(*prefix, "/") == "" {
+			*prefix = "atlantis/" + scope.Instance.Name + "/" + kind
+		}
+	}
+	return globalCfg
+}
+
 // federationSetupOnly reports whether a new instance runs only to create its
 // GitHub App: it has no app, and its bot as a placeholder user. It must not
 // act on events, even if the token turns out to be real.

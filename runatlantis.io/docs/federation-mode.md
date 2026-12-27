@@ -181,7 +181,6 @@ externalStores:
     enabled: true
     bucket: acme-atlantis
     region: eu-west-1
-    prefix: aws-prod/plans
 ```
 
 Pass the map as a file, so that all instances use the same one:
@@ -196,10 +195,14 @@ The chart refuses to render most invalid maps. It can't detect `owned_dirs` that
 
 ::: danger
 Never install two instances in one namespace, or give them the same plan or log store
-location. They would release each other's locks and delete each other's plans. The
-chart's default store prefix is the same for every release, so set `prefix` or use
-separate buckets.
+location. They would release each other's locks and delete each other's plans.
 :::
+
+Instances can share a bucket. By default each keeps its plans under
+`atlantis/<instance>/plans` and its job logs under `atlantis/<instance>/job-logs`. If you
+set `prefix` yourself, make it different for every instance. A prefix keeps instances
+apart but isn't a permission: limit each instance's cloud role to its own prefix, because
+plans can contain secrets.
 
 Give each instance credentials for its own directories only. The default instance plans
 any directory that isn't in the map, including new ones a pull request adds, so give it

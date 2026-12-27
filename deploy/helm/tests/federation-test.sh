@@ -44,6 +44,18 @@ if grep -qE 'installation.yaml|ATLANTIS_INSTANCE_CONFIG|ATLANTIS_WRITE_GIT_CREDS
   fail "federation mode must be off by default"
 fi
 
+# Instances that share a bucket must not share plans or logs by default.
+stores=(--set externalStores.planStore.enabled=true --set externalStores.planStore.bucket=b --set externalStores.planStore.region=r
+  --set externalStores.logStore.enabled=true --set externalStores.logStore.bucket=b --set externalStores.logStore.region=r)
+render installation.yaml "${stores[@]}" > "$tmp/stores.yaml"
+has "plan prefix" 'prefix: "atlantis/gcp/plans"' "$tmp/stores.yaml"
+has "log prefix" 'prefix: "atlantis/gcp/job-logs"' "$tmp/stores.yaml"
+render installation.yaml "${stores[@]}" --set externalStores.planStore.prefix=custom > "$tmp/stores.yaml"
+has "own plan prefix" 'prefix: "custom"' "$tmp/stores.yaml"
+helm template atlantis "$chart" --set vcsSecretName=atlantis-vcs "${stores[@]}" > "$tmp/stores.yaml"
+has "plan prefix without federation mode" 'prefix: "atlantis/plans"' "$tmp/stores.yaml"
+has "log prefix without federation mode" 'prefix: "atlantis/job-logs"' "$tmp/stores.yaml"
+
 # rejects EXPECTED_ERROR MAP [HELM_ARGS...]
 rejects() {
   local expected=$1 map=$2

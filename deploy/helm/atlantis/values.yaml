@@ -70,7 +70,9 @@ externalStores:
     enabled: false
     bucket: ""
     region: ""
-    prefix: atlantis/plans
+    # -- Defaults to atlantis/plans, or atlantis/<instance>/plans in federation
+    # mode. Instances that share a bucket must not share a prefix.
+    prefix: ""
     endpoint: ""
     forcePathStyle: false
     # -- AES256, aws:kms or aws:kms:dsse. Plans can contain secrets.
@@ -82,7 +84,9 @@ externalStores:
     enabled: false
     bucket: ""
     region: ""
-    prefix: atlantis/job-logs
+    # -- Defaults to atlantis/job-logs, or atlantis/<instance>/job-logs in
+    # federation mode.
+    prefix: ""
     endpoint: ""
     forcePathStyle: false
     serverSideEncryption: AES256

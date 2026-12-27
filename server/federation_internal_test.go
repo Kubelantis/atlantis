@@ -118,6 +118,29 @@ func TestWithFederationSettings(t *testing.T) {
 	}
 }
 
+// Instances that share a bucket don't share plans or logs, unless they're told to.
+func TestWithInstanceStorePrefixes(t *testing.T) {
+	installation, err := federation.Parse([]byte(testInstallationMap))
+	Ok(t, err)
+	scope, err := federation.NewScope(installation, "gcp")
+	Ok(t, err)
+	for _, c := range []struct{ plans, logs, expPlans, expLogs string }{
+		{"", "", "atlantis/gcp/plans", "atlantis/gcp/job-logs"},
+		{"/", "", "atlantis/gcp/plans", "atlantis/gcp/job-logs"},
+		{"custom/plans", "", "custom/plans", "atlantis/gcp/job-logs"},
+	} {
+		before := valid.GlobalCfg{ExternalStores: valid.ExternalStores{
+			PlanStore: valid.PlanStoreConfig{Type: "s3", S3: valid.S3StoreConfig{Bucket: "b", Prefix: c.plans}},
+			LogStore:  valid.LogStoreConfig{Type: "s3", S3: valid.S3StoreConfig{Bucket: "b", Prefix: c.logs}},
+		}}
+		after := withInstanceStorePrefixes(before, scope)
+		Equals(t, c.expPlans, after.ExternalStores.PlanStore.S3.Prefix)
+		Equals(t, c.expLogs, after.ExternalStores.LogStore.S3.Prefix)
+		Equals(t, "b", after.ExternalStores.PlanStore.S3.Bucket)
+		Equals(t, c.plans, before.ExternalStores.PlanStore.S3.Prefix)
+	}
+}
+
 func TestCheckFederationIdentity(t *testing.T) {
 	transport := http.DefaultTransport.(*http.Transport)
 	orig := transport.TLSClientConfig
