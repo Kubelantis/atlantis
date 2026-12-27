@@ -368,6 +368,8 @@ GitHub accepts updates.
 The same goes for commands that can make a successful apply status wrong. `apply`,
 `import`, `state rm`, `unlock` and discarding a plan in the web UI first set the apply
 status to pending. If GitHub rejects that, nothing is changed and the reply says so.
+After an `import` or `state rm`, the status stays pending until the project is planned
+again, also if the project was already applied or the command failed half way.
 `apply`, `import` and `state rm` also stop if another instance has already merged the
 pull request.
 

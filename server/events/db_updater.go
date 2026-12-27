@@ -92,7 +92,9 @@ func (c *DBUpdater) replaceDB(ctx *command.Context, pull models.PullRequest, res
 	return c.updateDB(ctx, pull, results)
 }
 
-func (c *DBUpdater) updateDBForDiscardedPlans(ctx *command.Context, pull models.PullRequest, results []command.ProjectResult) error {
+// invalidateChangedProjects records that the projects whose state an import or
+// state rm changed, or may have changed, have to be planned again.
+func (c *DBUpdater) invalidateChangedProjects(ctx *command.Context, pull models.PullRequest, results []command.ProjectResult) error {
 	pullStatus, err := c.Database.GetPullStatus(pull)
 	if err != nil {
 		return err
@@ -101,25 +103,35 @@ func (c *DBUpdater) updateDBForDiscardedPlans(ctx *command.Context, pull models.
 		return nil
 	}
 
-	var discarded []command.ProjectResult
+	var changed []command.ProjectResult
 	for _, res := range results {
-		if res.Error != nil || res.Failure != "" {
-			continue
+		if invalidatesRecordedResult(res, findProjectInPullStatus(pullStatus, res.Workspace, res.RepoRelDir, res.ProjectName)) {
+			changed = append(changed, res)
 		}
-		if res.ImportSuccess == nil && res.StateRmSuccess == nil {
-			continue
-		}
-		proj := findProjectInPullStatus(pullStatus, res.Workspace, res.RepoRelDir, res.ProjectName)
-		if proj == nil || !statusAllowedForDiscoveredPlan(proj.Status) {
-			continue
-		}
-		discarded = append(discarded, res)
 	}
-	if len(discarded) == 0 {
+	if len(changed) == 0 {
 		return nil
 	}
-	_, err = c.updateDB(ctx, pull, discarded)
+	_, err = c.updateDB(ctx, pull, changed)
 	return err
+}
+
+// invalidatesRecordedResult reports whether res, the result of an import or
+// state rm, replaces what is recorded for its project, which is nil if nothing
+// is. This isn't about whether a plan could be applied: a project that is
+// already applied no longer matches its state either.
+func invalidatesRecordedResult(res command.ProjectResult, recorded *models.ProjectStatus) bool {
+	if _, ok := errors.AsType[StateChangeFailedErr](res.Error); ok {
+		// Also if nothing is recorded, or the apply status would become
+		// successful again.
+		return true
+	}
+	if res.Error != nil || res.Failure != "" || (res.ImportSuccess == nil && res.StateRmSuccess == nil) {
+		return false // Nothing ran.
+	}
+	// A failed plan must keep blocking applies until the next plan. A discarded
+	// one doesn't.
+	return recorded != nil && recorded.Status != models.ErroredPlanStatus
 }
 
 // runDiscarding runs a command that changes state and discards the plans of its
@@ -139,7 +151,7 @@ func (c *DBUpdater) runDiscarding(ctx *command.Context, cmds []command.ProjectCo
 		return command.Result{Error: fmt.Errorf("%w; nothing was changed, try again", err)}
 	}
 	result := runProjectCmds(cmds, run)
-	if err := c.updateDBForDiscardedPlans(ctx, ctx.Pull, result.ProjectResults); err != nil {
+	if err := c.invalidateChangedProjects(ctx, ctx.Pull, result.ProjectResults); err != nil {
 		result.Error = fmt.Errorf("writing discarded plan status: %w", err)
 		ctx.CommandHasErrors = true
 		return result

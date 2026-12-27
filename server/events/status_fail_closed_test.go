@@ -5,6 +5,7 @@ package events_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -245,7 +246,8 @@ var noChangesPlan = command.ProjectResult{Command: command.Plan, RepoRelDir: "gc
 // must be gone before they run, and come back only if it's still true.
 func TestImportAndStateRm_StatusesFailClosed(t *testing.T) {
 	imported := command.ProjectCommandOutput{ImportSuccess: &models.ImportSuccess{}, StateRmSuccess: &models.StateRmSuccess{}}
-	failed := command.ProjectCommandOutput{Error: errors.New("no such resource")}
+	notStarted := command.ProjectCommandOutput{Error: errors.New("no such directory")}
+	failed := command.ProjectCommandOutput{Error: events.StateChangeFailedErr{Err: errors.New("no such resource")}}
 	for name, c := range map[string]struct {
 		output   command.ProjectCommandOutput
 		recorded string
@@ -257,7 +259,8 @@ func TestImportAndStateRm_StatusesFailClosed(t *testing.T) {
 		exp      []string
 	}{
 		"discards the plan":       {output: imported, recorded: "abc", runs: 1, exp: []string{"apply pending", "apply pending"}},
-		"changes nothing":         {output: failed, recorded: "abc", runs: 1, exp: []string{"apply pending", "apply success"}},
+		"fails half way":          {output: failed, recorded: "abc", runs: 1, exp: []string{"apply pending", "apply pending"}},
+		"changes nothing":         {output: notStarted, recorded: "abc", runs: 1, exp: []string{"apply pending", "apply success"}},
 		"rejected":                {output: imported, recorded: "abc", rejected: "apply pending", errored: true, exp: []string{"!apply pending"}},
 		"merged by another":       {output: imported, recorded: "abc", client: fakeInstanceStatuses{merged: []bool{true}}, errored: true, exp: []string{"apply pending", "apply success"}},
 		"not stored":              {output: imported, recorded: "abc", broken: true, runs: 1, errored: true, exp: []string{"apply pending"}},
@@ -304,6 +307,86 @@ func TestImportAndStateRm_StatusesFailClosed(t *testing.T) {
 				verifyComments(vcsClient, 1)
 			})
 		}
+	}
+}
+
+// What import and state rm record decides whether the apply status can be
+// successful, and whether the project can be applied, before the next plan.
+func TestImportAndStateRm_RecordedStatus(t *testing.T) {
+	result := func(name command.Name, output command.ProjectCommandOutput) command.ProjectResult {
+		return command.ProjectResult{Command: name, RepoRelDir: "gcp", Workspace: "default", ProjectCommandOutput: output}
+	}
+	planned := result(command.Plan, command.ProjectCommandOutput{PlanSuccess: &models.PlanSuccess{}})
+	broken := command.ProjectCommandOutput{Error: errors.New("broken")}
+	imported := command.ProjectCommandOutput{ImportSuccess: &models.ImportSuccess{}, StateRmSuccess: &models.StateRmSuccess{}}
+	failed := command.ProjectCommandOutput{Error: fmt.Errorf("wrapped: %w", events.StateChangeFailedErr{Err: errors.New("step 2")})}
+	locked := command.ProjectCommandOutput{Failure: "locked by another pull request"}
+	const none = models.ProjectPlanStatus(-1)
+
+	for name, c := range map[string]struct {
+		recorded  []command.ProjectResult
+		succeeded models.ProjectPlanStatus
+		failed    models.ProjectPlanStatus
+		refused   models.ProjectPlanStatus
+	}{
+		"applied":       {[]command.ProjectResult{planned, result(command.Apply, command.ProjectCommandOutput{ApplySuccess: "ok"})}, models.DiscardedPlanStatus, models.ErroredPlanStatus, models.AppliedPlanStatus},
+		"no changes":    {[]command.ProjectResult{noChangesPlan}, models.DiscardedPlanStatus, models.ErroredPlanStatus, models.PlannedNoChangesPlanStatus},
+		"planned":       {[]command.ProjectResult{planned}, models.DiscardedPlanStatus, models.ErroredPlanStatus, models.PlannedPlanStatus},
+		"apply errored": {[]command.ProjectResult{planned, result(command.Apply, broken)}, models.DiscardedPlanStatus, models.ErroredPlanStatus, models.ErroredApplyStatus},
+		"plan errored":  {[]command.ProjectResult{result(command.Plan, broken)}, models.ErroredPlanStatus, models.ErroredPlanStatus, models.ErroredPlanStatus},
+		"not recorded":  {nil, none, models.ErroredPlanStatus, none},
+	} {
+		for output, exp := range map[*command.ProjectCommandOutput]models.ProjectPlanStatus{&imported: c.succeeded, &failed: c.failed, &locked: c.refused} {
+			for _, cmdName := range []command.Name{command.Import, command.State} {
+				t.Run(fmt.Sprintf("%s, %s, %v", name, cmdName, output.Error), func(t *testing.T) {
+					setup(t)
+					pull := federationContext(t, command.CommentTrigger).Pull
+					_, err := dbUpdater.Database.UpdatePullWithResults(pull, nil)
+					Ok(t, err)
+					for _, r := range c.recorded {
+						_, err := dbUpdater.Database.UpdatePullWithResults(pull, []command.ProjectResult{r})
+						Ok(t, err)
+					}
+					runImportOrStateRmResult(t, pull, events.CommentCommand{Name: cmdName, SubName: "rm"},
+						command.ProjectContext{CommandName: cmdName, RepoRelDir: "gcp", Workspace: "default"}, *output)
+
+					recorded, err := dbUpdater.Database.GetPullStatus(pull)
+					Ok(t, err)
+					got := none
+					if len(recorded.Projects) > 0 {
+						got = recorded.Projects[0].Status
+					}
+					Equals(t, exp, got)
+				})
+			}
+		}
+	}
+}
+
+// An apply that finds nothing to do must not report success for a project that
+// has to be planned again.
+func TestApply_NoProjectsAfterStateChange(t *testing.T) {
+	for name, c := range map[string]struct {
+		after []command.ProjectResult
+		exp   []string
+	}{
+		"unchanged": {nil, []string{"apply success"}},
+		"imported":  {[]command.ProjectResult{{Command: command.Import, RepoRelDir: "gcp", Workspace: "default"}}, []string{"apply pending"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup(t)
+			applyCommandRunner.SilenceNoProjects = true
+			ctx := federationContext(t, command.CommentTrigger)
+			for _, results := range [][]command.ProjectResult{{noChangesPlan}, c.after} {
+				_, err := dbUpdater.Database.UpdatePullWithResults(ctx.Pull, results)
+				Ok(t, err)
+			}
+			cmd := &events.CommentCommand{Name: command.Apply}
+			When(projectCommandBuilder.BuildApplyCommands(ctx, cmd)).ThenReturn(nil, nil)
+			set := rejectStatuses()
+			applyCommandRunner.Run(ctx, cmd)
+			Equals(t, c.exp, *set)
+		})
 	}
 }
 

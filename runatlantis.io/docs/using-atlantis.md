@@ -235,6 +235,7 @@ atlantis import [options] ADDRESS ID -- [terraform import flags]
 
 Runs `terraform import` that matches the directory/project/workspace.
 This command discards the terraform plan result. After an import and before an apply, another `atlantis plan` must be run again.
+That also goes for a project that was already applied, and for an import that fails after its workflow has started, because the state may have changed.
 
 To allow the `import` command requires [--allow-commands](server-configuration.md#allow-commands) configuration.
 
@@ -289,6 +290,7 @@ atlantis state [options] rm ADDRESS... -- [terraform state rm flags]
 
 Runs `terraform state rm` that matches the directory/project/workspace.
 This command discards the terraform plan result. After running `state rm` and before an apply, another `atlantis plan` must be run again.
+That also goes for a project that was already applied, and for a `state rm` that fails after its workflow has started, because the state may have changed.
 
 To allow the `state` command requires [--allow-commands](server-configuration.md#allow-commands) configuration.
 

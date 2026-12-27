@@ -232,8 +232,9 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 				ctx.CommandHasErrors = true
 				return
 			}
-			if cmd.IsForSpecificProject() {
-				// With a specific apply, just reset the status so it's not stuck in pending state
+			if cmd.IsForSpecificProject() || hasUnappliedProjects(pullStatus) {
+				// With a specific apply, just reset the status so it's not stuck in pending state.
+				// Projects that have to be planned again have nothing to apply, but aren't successful.
 				ctx.Log.Debug("resetting VCS status")
 				a.updateCommitStatus(ctx, *pullStatus)
 			} else {

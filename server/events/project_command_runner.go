@@ -41,6 +41,24 @@ func (d DirNotExistErr) Error() string {
 	return fmt.Sprintf("dir %q does not exist", d.RepoRelDir)
 }
 
+// StateChangeFailedErr is the error of an import or state rm whose workflow
+// failed after it started. An earlier step can have changed the state, so what
+// is recorded for the project isn't true any more.
+type StateChangeFailedErr struct {
+	Err     error
+	Outputs []string
+	// RePlanCmd is the command that plans the project again.
+	RePlanCmd string
+}
+
+// Error implements the error interface.
+func (e StateChangeFailedErr) Error() string {
+	return fmt.Sprintf("%s\n%s\n\nThe state may have changed, so the project can't be applied until it's planned again: %s",
+		e.Err, strings.Join(e.Outputs, "\n"), e.RePlanCmd)
+}
+
+func (e StateChangeFailedErr) Unwrap() error { return e.Err }
+
 //go:generate go tool pegomock generate --package mocks -o mocks/mock_lock_url_generator.go LockURLGenerator
 
 // LockURLGenerator generates urls to locks.
@@ -985,13 +1003,13 @@ func (p *DefaultProjectCommandRunner) doImport(ctx command.ProjectContext) (out 
 	}
 	defer unlockFn()
 
-	outputs, err := p.runSteps(ctx.Steps, ctx, projAbsPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("%s\n%s", err, strings.Join(outputs, "\n"))
-	}
-
 	// after import, re-plan command is required without import args
 	rePlanCmd := strings.TrimSpace(strings.Split(ctx.RePlanCmd, "--")[0])
+	outputs, err := p.runSteps(ctx.Steps, ctx, projAbsPath)
+	if err != nil {
+		return nil, "", StateChangeFailedErr{Err: err, Outputs: outputs, RePlanCmd: rePlanCmd}
+	}
+
 	return &models.ImportSuccess{
 		Output:    strings.Join(outputs, "\n"),
 		RePlanCmd: rePlanCmd,
@@ -1029,13 +1047,13 @@ func (p *DefaultProjectCommandRunner) doStateRm(ctx command.ProjectContext) (out
 	}
 	defer unlockFn()
 
-	outputs, err := p.runSteps(ctx.Steps, ctx, projAbsPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("%s\n%s", err, strings.Join(outputs, "\n"))
-	}
-
 	// after state rm, re-plan command is required without state rm args
 	rePlanCmd := strings.TrimSpace(strings.Split(ctx.RePlanCmd, "--")[0])
+	outputs, err := p.runSteps(ctx.Steps, ctx, projAbsPath)
+	if err != nil {
+		return nil, "", StateChangeFailedErr{Err: err, Outputs: outputs, RePlanCmd: rePlanCmd}
+	}
+
 	return &models.StateRmSuccess{
 		Output:    strings.Join(outputs, "\n"),
 		RePlanCmd: rePlanCmd,
