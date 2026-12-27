@@ -20,6 +20,8 @@ Any failures need to either be addressed in a successive commit, or approved by 
 
 The `atlantis/policy_check` status covers all projects of the pull request, also those the last command didn't touch. If a project failed its policies, the status stays failed until the policies pass or are approved, or the project is applied.
 
+Policies are only checked if all plans of a command succeed. If one fails, the others stay unchecked: the status isn't successful and they can't be applied until you run `atlantis plan` for them again.
+
 ![Policy Check Approval](./images/policy-check-approval.png)
 
 Policy approvals may be cleared either by re-planning, or by issuing the following command:

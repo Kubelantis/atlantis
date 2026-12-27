@@ -47,6 +47,11 @@ func MergePullResults(curr *models.PullStatus, pull models.PullRequest, newResul
 			if status := res.PlanStatus(); status != models.ErroredApplyStatus || proj.Status != models.ErroredPolicyCheckStatus {
 				proj.Status = status
 			}
+			if res.PolicyCheckPending {
+				proj.PolicyCheckPending = true
+			} else if res.Command == command.PolicyCheck {
+				proj.PolicyCheckPending = false
+			}
 			if len(proj.PolicyStatus) > 0 {
 				for _, newPolicySet := range res.PolicyStatus() {
 					j := slices.IndexFunc(proj.PolicyStatus, func(old models.PolicySetStatus) bool {
@@ -95,6 +100,8 @@ func ProjectResultToStatus(p command.ProjectResult) models.ProjectStatus {
 		PolicyStatus: p.PolicyStatus(),
 		Status:       p.PlanStatus(),
 		PlanRisk:     p.PlanRisk(),
+
+		PolicyCheckPending: p.PolicyCheckPending,
 	}
 }
 

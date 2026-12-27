@@ -100,6 +100,8 @@ func projectToAPI(p models.ProjectStatus) v1alpha1.ProjectStatus {
 		ProjectName: p.ProjectName,
 		Status:      p.Status.String(),
 		PlanRisk:    riskToAPI(p.PlanRisk),
+
+		PolicyCheckPending: p.PolicyCheckPending,
 	}
 	for _, ps := range p.PolicyStatus {
 		aps := v1alpha1.PolicySetStatus{
@@ -131,6 +133,8 @@ func projectFromAPI(p v1alpha1.ProjectStatus) (models.ProjectStatus, error) {
 		ProjectName: p.ProjectName,
 		Status:      status,
 		PlanRisk:    risk,
+
+		PolicyCheckPending: p.PolicyCheckPending,
 	}
 	for _, ps := range p.PolicyStatus {
 		mps := models.PolicySetStatus{

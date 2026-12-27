@@ -858,6 +858,9 @@ type ProjectStatus struct {
 	Status ProjectPlanStatus
 	// PlanRisk is the risk assessment of the latest plan, if enabled.
 	PlanRisk *PlanRisk `json:",omitempty"`
+	// PolicyCheckPending is true if the latest plan's policies still have to
+	// be checked, for example because another project failed to plan.
+	PolicyCheckPending bool `json:",omitempty"`
 }
 
 // ProjectPlanStatus is the status of where this project is at in the planning

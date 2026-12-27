@@ -140,6 +140,9 @@ func (a *DefaultCommandRequirementHandler) validateCommandRequirement(repoDir st
 			if ctx.API && ctx.Pull.Num <= 0 && ctx.RunPolicyChecks && len(ctx.ProjectPolicyStatus) == 0 {
 				return fmt.Sprintf("All policies must pass for project before running %s.", cmd), nil
 			}
+			if ctx.ProjectPolicyCheckPending {
+				return fmt.Sprintf("Policies haven't been checked for the current plan of this project. Run plan for it again before running %s.", cmd), nil
+			}
 			if !ctx.PolicyCleared() {
 				return fmt.Sprintf("All policies must pass for project before running %s.", cmd), nil
 			}

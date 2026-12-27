@@ -197,7 +197,7 @@ func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
 		result.PlansDeleted = true
 	}
 
-	pullStatus, err := p.dbUpdater.updateDB(ctx, ctx.Pull, result.ProjectResults)
+	pullStatus, err := p.dbUpdater.updateDB(ctx, ctx.Pull, withPolicyChecksPending(result.ProjectResults, policyCheckCmds))
 	if err != nil {
 		p.planPersistenceFailed(ctx, AutoplanCommand{}, projectCmds, result, err)
 		return
@@ -372,7 +372,7 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 	} else if len(projectCmds) == 0 && !cmd.IsForSpecificProject() {
 		pullStatus, err = p.dbUpdater.replaceDB(ctx, pull, result.ProjectResults)
 	} else {
-		pullStatus, err = p.dbUpdater.updateDB(ctx, pull, result.ProjectResults)
+		pullStatus, err = p.dbUpdater.updateDB(ctx, pull, withPolicyChecksPending(result.ProjectResults, policyCheckCmds))
 	}
 	if err != nil {
 		p.planPersistenceFailed(ctx, cmd, projectCmds, result, err)

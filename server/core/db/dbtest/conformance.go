@@ -308,6 +308,34 @@ func Run(t *testing.T, newDB Factory) {
 		Equals(t, "alice", status.Projects[0].PolicyStatus[0].Approvals[0].Approver)
 	})
 
+	t.Run("pull status records pending policy checks", func(t *testing.T) {
+		d := newDB(t)
+		result := func(name command.Name, pending bool) command.ProjectResult {
+			res := planResult(".", "default", "", false)
+			res.Command, res.PolicyCheckPending = name, pending
+			return res
+		}
+		for i, step := range []struct {
+			sha    string
+			result command.ProjectResult
+			exp    bool
+		}{
+			{"sha1", result(command.Plan, true), true},
+			// Neither checks the policies of the new plan.
+			{"sha1", result(command.ApprovePolicies, false), true},
+			{"sha1", result(command.Plan, false), true},
+			{"sha1", result(command.PolicyCheck, false), false},
+			{"sha1", result(command.Plan, true), true},
+			{"sha2", result(command.Plan, false), false},
+		} {
+			_, err := d.UpdatePullWithResults(newPull(1, step.sha), []command.ProjectResult{step.result})
+			Ok(t, err)
+			got, err := d.GetPullStatus(newPull(1, step.sha))
+			Ok(t, err)
+			Assert(t, got.Projects[0].PolicyCheckPending == step.exp, "step %d: expected pending %t", i, step.exp)
+		}
+	})
+
 	t.Run("pull status keeps policy failures", func(t *testing.T) {
 		d := newDB(t)
 		pull := newPull(1, "sha1")

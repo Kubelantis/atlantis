@@ -134,6 +134,11 @@ spec:
                       - tier
                       - updates
                       type: object
+                    policyCheckPending:
+                      description: |-
+                        PolicyCheckPending is true if the policies of the latest plan still have
+                        to be checked.
+                      type: boolean
                     policyStatus:
                       items:
                         description: PolicySetStatus mirrors models.PolicySetStatus.

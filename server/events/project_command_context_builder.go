@@ -282,6 +282,7 @@ func newProjectCommandContext(ctx *command.Context,
 
 	var projectPlanStatus models.ProjectPlanStatus
 	var projectPolicyStatus []models.PolicySetStatus
+	var projectPolicyCheckPending bool
 	var projectPlanRisk *models.PlanRisk
 
 	// Plan status, policy status and plan risk all gate apply, so they must
@@ -292,6 +293,7 @@ func newProjectCommandContext(ctx *command.Context,
 		if project := findProjectInPullStatus(ctx.PullStatus, projCfg.Workspace, projCfg.RepoRelDir, projCfg.Name); project != nil {
 			projectPlanStatus = project.Status
 			projectPolicyStatus = project.PolicyStatus
+			projectPolicyCheckPending = project.PolicyCheckPending
 			projectPlanRisk = project.PlanRisk
 		}
 	}
@@ -325,6 +327,7 @@ func newProjectCommandContext(ctx *command.Context,
 		Scope:                           scope,
 		ProjectPlanStatus:               projectPlanStatus,
 		ProjectPolicyStatus:             projectPolicyStatus,
+		ProjectPolicyCheckPending:       projectPolicyCheckPending,
 		ProjectPlanRisk:                 projectPlanRisk,
 		Pull:                            ctx.Pull,
 		ProjectName:                     projCfg.Name,

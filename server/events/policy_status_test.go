@@ -134,3 +134,44 @@ func TestPublishRecordedPolicyStatus(t *testing.T) {
 	events.PublishRecordedPolicyStatus(ctx, commitUpdater, brokenPullStatus{}, valid.PolicySets{})
 	Equals(t, []string{"policy_check failed"}, *set)
 }
+
+// If one project fails to plan, the policies of the others aren't checked
+// either. Fixing only that one must not make them look checked.
+func TestPolicyStatus_NeverChecked(t *testing.T) {
+	setup(t)
+	logger := logging.NewNoopLogger(t)
+	ctx := &command.Context{
+		User: testdata.User, Log: logger, Scope: metricstest.NewLoggingScope(t, logger, "atlantis"),
+		Pull:     models.PullRequest{BaseRepo: testdata.GithubRepo, State: models.OpenPullState, Num: testdata.Pull.Num, HeadCommit: "abc"},
+		HeadRepo: testdata.GithubRepo, Trigger: command.CommentTrigger,
+	}
+	project := func(name command.Name, dir string) command.ProjectContext {
+		return command.ProjectContext{CommandName: name, RepoRelDir: dir, Workspace: "default"}
+	}
+	planned := command.ProjectCommandOutput{PlanSuccess: &models.PlanSuccess{TerraformOutput: "Plan: 1 to add, 0 to change, 0 to destroy."}}
+	When(projectCommandRunner.PolicyCheck(Any[command.ProjectContext]())).ThenReturn(command.ProjectCommandOutput{PolicyCheckResults: &models.PolicyCheckResults{}})
+	run := func(cmd *events.CommentCommand, planB command.ProjectCommandOutput, dirs ...string) string {
+		var projects []command.ProjectContext
+		for _, dir := range dirs {
+			projects = append(projects, project(command.Plan, dir), project(command.PolicyCheck, dir))
+		}
+		When(projectCommandBuilder.BuildPlanCommands(ctx, cmd)).ThenReturn(projects, nil)
+		When(projectCommandRunner.Plan(project(command.Plan, "a"))).ThenReturn(planned)
+		When(projectCommandRunner.Plan(project(command.Plan, "b"))).ThenReturn(planB)
+		set := recordStatuses()
+		planCommandRunner.Run(ctx, cmd)
+		return (*set)[len(*set)-1]
+	}
+	pending := func() []bool {
+		status, err := dbUpdater.Database.GetPullStatus(ctx.Pull)
+		Ok(t, err)
+		return []bool{status.Projects[0].PolicyCheckPending, status.Projects[1].PolicyCheckPending}
+	}
+
+	Equals(t, "plan failed", run(&events.CommentCommand{Name: command.Plan}, command.ProjectCommandOutput{Error: errors.New("plan failed")}, "a", "b"))
+	Equals(t, []bool{true, false}, pending())
+	Equals(t, "policy_check pending", run(&events.CommentCommand{Name: command.Plan, RepoRelDir: "b"}, planned, "b"))
+	Equals(t, []bool{true, false}, pending())
+	Equals(t, "policy_check success", run(&events.CommentCommand{Name: command.Plan, RepoRelDir: "a"}, planned, "a"))
+	Equals(t, []bool{false, false}, pending())
+}

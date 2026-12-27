@@ -14,6 +14,9 @@ type ProjectResult struct {
 	Workspace         string
 	ProjectName       string
 	SilencePRComments []string
+	// PolicyCheckPending is true for a successful plan whose policies are to
+	// be checked next.
+	PolicyCheckPending bool `json:"-"`
 }
 
 // ProjectCommandOutput is the output of a plan/policy_check/apply for a specific project.

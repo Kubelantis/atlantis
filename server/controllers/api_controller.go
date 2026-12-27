@@ -1111,6 +1111,9 @@ func upsertProjectPolicyStatus(pullStatus *models.PullStatus, result command.Pro
 			status.RepoRelDir == project.RepoRelDir &&
 			status.ProjectName == project.ProjectName {
 			project.Status = planStatusAfterPolicyCheck(project.Status, result)
+			if result.Command == command.PolicyCheck {
+				project.PolicyCheckPending = false
+			}
 			project.PolicyStatus = mergePolicyStatuses(project.PolicyStatus, status.PolicyStatus)
 			return
 		}

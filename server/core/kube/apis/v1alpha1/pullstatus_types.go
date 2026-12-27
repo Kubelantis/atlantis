@@ -69,6 +69,9 @@ type ProjectStatus struct {
 	Status       string            `json:"status"`
 	PolicyStatus []PolicySetStatus `json:"policyStatus,omitempty"`
 	PlanRisk     *PlanRisk         `json:"planRisk,omitempty"`
+	// PolicyCheckPending is true if the policies of the latest plan still have
+	// to be checked.
+	PolicyCheckPending bool `json:"policyCheckPending,omitempty"`
 }
 
 // PolicySetStatus mirrors models.PolicySetStatus.

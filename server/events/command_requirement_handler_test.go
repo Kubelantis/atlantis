@@ -268,6 +268,17 @@ func TestAggregateApplyRequirements_ValidateApplyProject(t *testing.T) {
 			wantErr:     assert.NoError,
 		},
 		{
+			name: "policies of the current plan never checked",
+			ctx: command.ProjectContext{
+				Log:                       logging.NewNoopLogger(t),
+				ApplyRequirements:         []string{valid.PoliciesPassedCommandReq},
+				ProjectPolicyStatus:       []models.PolicySetStatus{{PolicySetName: "policy1", Passed: true}},
+				ProjectPolicyCheckPending: true,
+			},
+			wantFailure: "Policies haven't been checked for the current plan of this project. Run plan for it again before running apply.",
+			wantErr:     assert.NoError,
+		},
+		{
 			name: "API call without PR still enforces policies_passed requirement",
 			ctx: command.ProjectContext{
 				Log:               logging.NewNoopLogger(t),
