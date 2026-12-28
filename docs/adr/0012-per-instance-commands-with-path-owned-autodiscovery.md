@@ -4,7 +4,7 @@ Date: 2026-12-02
 
 ## Status
 
-Proposed
+Superseded by [0013](0013-federation-mode.md)
 
 ## Context
 
