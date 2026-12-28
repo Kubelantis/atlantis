@@ -38,6 +38,10 @@ atlantis server \
   --cluster-token=$ATLANTIS_CLUSTER_TOKEN   # plus POD_NAME, POD_NAMESPACE, POD_IP from the downward API
 ```
 
+To serve one repository with several releases, each with its own cloud
+credentials, see
+[Federation Mode](../runatlantis.io/docs/federation-mode.md).
+
 ## How it works
 
 | Concern | Mechanism |

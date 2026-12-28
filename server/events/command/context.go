@@ -91,7 +91,8 @@ type Context struct {
 	// applying a selected subset without its configured dependencies.
 	FailOnMissingDependencies bool
 
-	// ExactProjectNameMatching treats API project selectors as exact project
+	// ExactProjectNameMatching treats API project selectors, and those of
+	// shared federation mode commands that change state, as exact project
 	// identities even when regex command selection is enabled.
 	ExactProjectNameMatching bool
 
@@ -111,6 +112,14 @@ type Context struct {
 
 	// Set true if the command was intentionally skipped without executing work.
 	CommandSkipped bool
+
+	// CommandRefusal is the reply to a command skipped because its target
+	// belongs to another federation mode instance.
+	CommandRefusal string
+
+	// CommandRefusedByAll is true if every instance refuses the command,
+	// because none has its target.
+	CommandRefusedByAll bool
 
 	// PreferLocalRepoCfgForTargetedIgnore makes targeted ignore checks read a
 	// cloned repo config before falling back to VCS content. This is used after

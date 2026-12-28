@@ -39,6 +39,15 @@ type DefaultCommitStatusUpdater struct {
 	Client vcs.Client
 	// StatusName is the name used to identify Atlantis when creating PR statuses.
 	StatusName string
+	// Instance is this server's name in federation mode, or empty. Each
+	// instance reports on every pull request, also when it has nothing to do.
+	Instance string
+}
+
+// combinedStatusContext returns the name of the status that covers all
+// projects of a pull request.
+func combinedStatusContext(statusName string, cmdName command.Name) string {
+	return truncateContext(fmt.Sprintf("%s/%s", statusName, cmdName.String()))
 }
 
 // ensure DefaultCommitStatusUpdater implements runtime.StatusUpdater interface
@@ -46,7 +55,7 @@ type DefaultCommitStatusUpdater struct {
 var _ runtime.StatusUpdater = (*DefaultCommitStatusUpdater)(nil)
 
 func (d *DefaultCommitStatusUpdater) UpdateCombined(logger logging.SimpleLogging, repo models.Repo, pull models.PullRequest, status models.CommitStatus, cmdName command.Name) error {
-	src := truncateContext(fmt.Sprintf("%s/%s", d.StatusName, cmdName.String()))
+	src := combinedStatusContext(d.StatusName, cmdName)
 	var descripWords string
 	switch status {
 	case models.PendingCommitStatus:
@@ -60,7 +69,7 @@ func (d *DefaultCommitStatusUpdater) UpdateCombined(logger logging.SimpleLogging
 }
 
 func (d *DefaultCommitStatusUpdater) UpdateCombinedCount(logger logging.SimpleLogging, repo models.Repo, pull models.PullRequest, status models.CommitStatus, cmdName command.Name, counts models.ProjectCounts) error {
-	src := truncateContext(fmt.Sprintf("%s/%s", d.StatusName, cmdName.String()))
+	src := combinedStatusContext(d.StatusName, cmdName)
 
 	var descrip string
 	switch cmdName {
@@ -110,6 +119,10 @@ func (d *DefaultCommitStatusUpdater) UpdateCombinedCount(logger logging.SimpleLo
 		default:
 			descrip = fmt.Sprintf("%d/%d projects succeeded.", counts.Success, counts.Total)
 		}
+	}
+
+	if d.Instance != "" && counts.Total == 0 && status == models.SuccessCommitStatus {
+		descrip = fmt.Sprintf("Nothing to do for instance %q.", d.Instance)
 	}
 
 	return d.Client.UpdateStatus(logger, repo, pull, status, src, descrip, "")

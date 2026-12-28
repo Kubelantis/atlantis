@@ -139,6 +139,7 @@ var testFlags = map[string]any{
 	PendingApplyStatusFlag:           false,
 	QuietPolicyChecks:                false,
 	RepoAllowlistFlag:                "github.com/runatlantis/atlantis",
+	InstanceConfigFlag:               "/installation.yaml",
 	RepoConfigFlag:                   "",
 	RepoConfigJSONFlag:               "",
 	SilenceNoProjectsFlag:            false,

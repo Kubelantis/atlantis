@@ -5,10 +5,12 @@ Ran {{ .Command }} for {{ if $result.ProjectName }}project: `{{ $result.ProjectN
 {{ $result.Rendered }}
 {{ if ne .DisableApplyAll true -}}
 ---
+{{ if .CanApprovePolicies -}}
 * :heavy_check_mark: To **approve** all unapplied plans from this {{ .VcsRequestType }}, comment:
   ```shell
   {{ .ExecutableName }} approve_policies
   ```
+{{ end -}}
 * :put_litter_in_its_place: To **delete** all plans and locks from this {{ .VcsRequestType }}, comment:
   ```shell
   {{ .ExecutableName }} unlock

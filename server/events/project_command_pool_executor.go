@@ -29,6 +29,7 @@ func RunOneProjectCmd(
 		Workspace:            cmd.Workspace,
 		ProjectName:          cmd.ProjectName,
 		SilencePRComments:    cmd.SilencePRComments,
+		PolicyCheckRequired:  cmd.PolicyCheckRequired,
 	}
 }
 

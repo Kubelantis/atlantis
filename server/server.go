@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/tls"
 	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/db"
 	"github.com/runatlantis/atlantis/server/core/drift"
+	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/core/logstore"
 	"github.com/runatlantis/atlantis/server/core/planrisk"
 	"github.com/runatlantis/atlantis/server/core/terraform/tfclient"
@@ -143,6 +145,10 @@ type Server struct {
 	EnableProfilingAPI             bool
 	database                       db.Database
 	logStore                       logstore.LogStore
+
+	// InstallationMap is the revision of the installation map, or nil without
+	// federation mode.
+	InstallationMap *federation.Revision
 }
 
 // Config holds config for server that isn't passed in by the user.
@@ -201,6 +207,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 
 	var supportedVCSHosts []models.VCSHostType
 	var githubClient github.IGithubClient
+	var instanceGate *events.InstanceGate
 	var githubAppEnabled bool
 	var githubConfig github.Config
 	var githubCredentials github.Credentials
@@ -240,10 +247,27 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		}
 	}
 
+	federationScope, err := newFederationScope(userConfig, globalCfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if federationScope != nil {
+		userConfig = withFederationSettings(userConfig, federationScope)
+		globalCfg = withInstanceStorePrefixes(globalCfg, federationScope)
+	}
+
 	statsScope, statsReporter, closer, err := metrics.NewScope(globalCfg.Metrics, logger, userConfig.StatsNamespace)
 
 	if err != nil {
 		return nil, fmt.Errorf("instantiating metrics scope: %w", err)
+	}
+	var installationMap *federation.Revision
+	if federationScope != nil {
+		revision := federationScope.Revision()
+		revision.Report(statsScope)
+		logger.Info("instance %q uses the installation map with sha256 %s", revision.Instance, revision.SHA256)
+		installationMap = &revision
 	}
 
 	kubeRT, err := newKubeRuntime(userConfig, config.KubeClient, logger, statsScope)
@@ -265,7 +289,17 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 				AllowMergeableBypassApply: true,
 			}
 		}
-		supportedVCSHosts = append(supportedVCSHosts, models.Github)
+		if federationScope != nil {
+			githubConfig.OtherInstances = federationScope.OtherStatusNames()
+		}
+		setupOnly := federationSetupOnly(federationScope, userConfig)
+		if setupOnly {
+			// Not nil, which the server rejects as missing.
+			supportedVCSHosts = []models.VCSHostType{}
+			logger.Warn("instance %q has no GitHub App yet, so it ignores all events: create the app at %s/github-app/setup, then set --gh-app-id and its key", federationScope.Instance.Name, strings.TrimSuffix(userConfig.AtlantisURL, "/"))
+		} else {
+			supportedVCSHosts = append(supportedVCSHosts, models.Github)
+		}
 		if userConfig.GithubUser != "" {
 			githubCredentials = &github.UserCredentials{
 				User:      userConfig.GithubUser,
@@ -295,6 +329,11 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			}
 			githubAppEnabled = true
 		}
+		if federationScope != nil && !setupOnly {
+			if err := checkFederationIdentity(federationScope, githubCredentials, userConfig.GithubHostname); err != nil {
+				return nil, err
+			}
+		}
 
 		var err error
 		rawGithubClient, err := github.New(userConfig.GithubHostname, githubCredentials, githubConfig, userConfig.MaxCommentsPerCommand, logger)
@@ -303,6 +342,9 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		}
 
 		githubClient = github.NewInstrumentedGithubClient(rawGithubClient, statsScope, logger)
+		if federationScope != nil {
+			instanceGate = &events.InstanceGate{Client: rawGithubClient, Map: federationScope.Map}
+		}
 	}
 	if userConfig.GitlabUser != "" {
 		supportedVCSHosts = append(supportedVCSHosts, models.Gitlab)
@@ -652,6 +694,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		allowCommands,
 		userConfig.ToBlockedExtraArgs(),
 	)
+	commentParser.Federation = federationScope
 	defaultTfDistribution := distribution
 
 	var defaultTfVersion *version.Version
@@ -677,6 +720,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		Logger:          logger,
 		Drainer:         drainer,
 		AtlantisVersion: config.AtlantisVersion,
+		InstallationMap: installationMap,
 	}
 	preWorkflowHooksCommandRunner := &events.DefaultPreWorkflowHooksCommandRunner{
 		VCSClient:        vcsClient,
@@ -756,6 +800,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		planStore,
 		userConfig.SharePlanDir,
 		pullReqStatusFetcher,
+		federationScope,
 	)
 
 	showStepRunner, err := runtime.NewShowStepRunner(terraformClient, defaultTfDistribution, defaultTfVersion)
@@ -847,6 +892,12 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	dbUpdater := &events.DBUpdater{
 		Database: database,
 	}
+	if federationScope != nil {
+		commitStatusUpdater.Instance = federationScope.Instance.Name
+		applyStatusGuard := &events.ApplyStatusGuard{Updater: commitStatusUpdater, Instances: instanceGate, Database: database}
+		dbUpdater.ApplyStatusGuard = applyStatusGuard
+		deleteLockCommand.ApplyStatusGuard = applyStatusGuard
+	}
 
 	pullUpdater := &events.PullUpdater{
 		HidePrevPlanComments: userConfig.HidePrevPlanComments,
@@ -858,6 +909,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		VCSClient:             vcsClient,
 		GlobalAutomerge:       userConfig.Automerge,
 		GlobalAutomergeMethod: userConfig.AutomergeMethod,
+		Instances:             instanceGate,
 	}
 
 	projectOutputWrapper := &events.ProjectOutputWrapper{
@@ -879,6 +931,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.SilenceVCSStatusNoProjects,
 		userConfig.QuietPolicyChecks,
 	)
+	policyCheckCommandRunner.PolicySets = globalCfg.PolicySets
 
 	planCommandRunner := events.NewPlanCommandRunner(
 		userConfig.SilenceVCSStatusNoPlans,
@@ -904,6 +957,8 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.PendingApplyStatus,
 	)
 
+	planCommandRunner.FederationMode = federationScope != nil
+
 	applyCommandRunner := events.NewApplyCommandRunner(
 		vcsClient,
 		userConfig.DisableApplyAll,
@@ -924,6 +979,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		livePullHeadFetcher,
 		userConfig.DisableAutomergeLabel,
 	)
+	applyCommandRunner.FederationMode = federationScope != nil
 
 	approvePoliciesCommandRunner := events.NewApprovePoliciesCommandRunner(
 		commitStatusUpdater,
@@ -935,6 +991,8 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.SilenceVCSStatusNoPlans,
 		vcsClient,
 	)
+	approvePoliciesCommandRunner.FederationMode = federationScope != nil
+	approvePoliciesCommandRunner.PolicySets = globalCfg.PolicySets
 
 	unlockCommandRunner := events.NewUnlockCommandRunner(
 		deleteLockCommand,
@@ -973,6 +1031,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		pullUpdater,
 		userConfig.SilenceNoProjects,
 	)
+	cancelCommandRunner.WorkingDirLocker = workingDirLocker
 
 	commentCommandRunnerByCmd := map[command.Name]events.CommentCommandRunner{
 		command.Plan:            planCommandRunner,
@@ -1097,6 +1156,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		CommitStatusUpdater:             commitStatusUpdater,
 		PullReqStatusFetcher:            pullReqStatusFetcher,
 		PullStatusFetcher:               database,
+		PolicySets:                      globalCfg.PolicySets,
 		LivePullHeadFetcher:             livePullHeadFetcher,
 		ClosedPulls:                     closedPulls,
 		SilenceVCSStatusNoProjects:      userConfig.SilenceVCSStatusNoProjects,
@@ -1140,6 +1200,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		ClosedPulls:                     closedPulls,
 		Parser:                          eventParser,
 		CommentParser:                   commentParser,
+		Federation:                      federationScope,
 		Logger:                          logger,
 		Scope:                           statsScope,
 		ApplyDisabled:                   disableApply,
@@ -1166,8 +1227,13 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		GithubHostname:      userConfig.GithubHostname,
 		GithubOrg:           userConfig.GithubOrg,
 	}
+	if federationScope != nil && federationScope.Instance.Bot != "" {
+		// The app's slug, which GitHub makes from its name, must be the bot.
+		githubAppController.AppName = federationScope.Instance.Bot
+	}
 
 	server := &Server{
+		InstallationMap:                installationMap,
 		AtlantisVersion:                config.AtlantisVersion,
 		AtlantisURL:                    parsedURL,
 		Router:                         underlyingRouter,
@@ -1506,7 +1572,7 @@ func mkSubDir(parentDir string, subDir string) (string, error) {
 // Suitable for K8s liveness probes (should not depend on external services).
 func (s *Server) Healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(healthzData) // nolint: errcheck
+	w.Write(s.healthData()) // nolint: errcheck
 }
 
 // Readyz reports whether this replica should receive traffic: 503 while it
@@ -1523,7 +1589,7 @@ func (s *Server) Readyz(w http.ResponseWriter, _ *http.Request) {
 			w.Write(fmt.Appendf(nil, `{"status":%q}`, reason)) // nolint: errcheck
 			return
 		}
-		w.Write(healthzData) // nolint: errcheck
+		w.Write(s.healthData()) // nolint: errcheck
 		return
 	}
 	if s.database != nil {
@@ -1533,12 +1599,20 @@ func (s *Server) Readyz(w http.ResponseWriter, _ *http.Request) {
 			return
 		}
 	}
-	w.Write(healthzData) // nolint: errcheck
+	w.Write(s.healthData()) // nolint: errcheck
 }
 
-var healthzData = []byte(`{
-  "status": "ok"
-}`)
+// healthData is the response of a healthy server.
+func (s *Server) healthData() []byte {
+	data, err := json.MarshalIndent(struct {
+		Status          string               `json:"status"`
+		InstallationMap *federation.Revision `json:"installation_map,omitempty"`
+	}{"ok", s.InstallationMap}, "", "  ")
+	if err != nil {
+		return []byte(`{"status":"ok"}`)
+	}
+	return data
+}
 
 func (s *Server) GetSSLCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	certStat, err := os.Stat(s.SSLCertFile)

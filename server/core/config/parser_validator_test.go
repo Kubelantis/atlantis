@@ -1347,3 +1347,18 @@ projects:
 		Assert(t, p.Name == nil, "expanded projects should not have names")
 	}
 }
+
+func TestParseGlobalCfg_Instance(t *testing.T) {
+	r := config.ParserValidator{}
+	defaultCfg := valid.NewGlobalCfgFromArgs(valid.GlobalCfgArgs{})
+
+	file := filepath.Join(t.TempDir(), "repos.yaml")
+	Ok(t, os.WriteFile(file, []byte("instance: aws-prod\n"), 0o600))
+	cfg, err := r.ParseGlobalCfg(file, defaultCfg)
+	Ok(t, err)
+	Equals(t, "aws-prod", cfg.Instance)
+
+	cfg, err = r.ParseGlobalCfgJSON(`{"instance": "aws-prod"}`, defaultCfg)
+	Ok(t, err)
+	Equals(t, "aws-prod", cfg.Instance)
+}

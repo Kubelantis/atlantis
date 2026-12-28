@@ -23,6 +23,7 @@ import (
 	events_controllers "github.com/runatlantis/atlantis/server/controllers/events"
 	"github.com/runatlantis/atlantis/server/controllers/web_templates"
 	tMocks "github.com/runatlantis/atlantis/server/controllers/web_templates/mocks"
+	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/core/kube/kubedb/kubedbtest"
 	"github.com/runatlantis/atlantis/server/core/locking"
 	lockMocks "github.com/runatlantis/atlantis/server/core/locking/mocks"
@@ -242,6 +243,22 @@ func TestHealthz(t *testing.T) {
 		`{
   "status": "ok"
 }`, string(body))
+}
+
+func TestHealth_InstallationMap(t *testing.T) {
+	s := server.Server{InstallationMap: &federation.Revision{Instance: "gcp", SHA256: "abc"}}
+	for _, handler := range []http.HandlerFunc{s.Healthz, s.Readyz} {
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest("GET", "/", nil))
+		Equals(t, http.StatusOK, w.Code)
+		Equals(t, `{
+  "status": "ok",
+  "installation_map": {
+    "instance": "gcp",
+    "sha256": "abc"
+  }
+}`, w.Body.String())
+	}
 }
 
 type mockRW struct{}

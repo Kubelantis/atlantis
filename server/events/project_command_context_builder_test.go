@@ -193,12 +193,13 @@ func TestProjectCommandContextBuilder_PullStatus(t *testing.T) {
 		prod := &models.PlanRisk{Tier: models.PlanRiskCritical}
 		pullStatus.Projects = []models.ProjectStatus{
 			{Status: models.PlannedPlanStatus, RepoRelDir: "dir1", Workspace: "staging", PlanRisk: staging},
-			{Status: models.PlannedPlanStatus, RepoRelDir: "dir1", Workspace: "prod", PlanRisk: prod},
+			{Status: models.PlannedPlanStatus, RepoRelDir: "dir1", Workspace: "prod", PlanRisk: prod, PolicyCheck: models.PolicyCheckPassed},
 		}
 
 		result := subject.BuildProjectContext(commandCtx, command.Apply, "", projCfg, []string{}, "some/dir", false, false, false, false, false, terraformClient)
 
 		assert.Same(t, prod, result[0].ProjectPlanRisk)
+		assert.Equal(t, models.PolicyCheckPassed, result[0].ProjectPolicyCheck)
 	})
 
 	t.Run("plan risk is not taken from another workspace", func(t *testing.T) {

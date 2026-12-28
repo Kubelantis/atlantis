@@ -197,6 +197,11 @@ func (cb *PolicyCheckProjectCommandContextBuilder) BuildProjectContext(
 		terraformClient,
 	)
 
+	// The check itself may be dropped later, if the user isn't allowed to run it.
+	for i := range projectCmds {
+		projectCmds[i].PolicyCheckRequired = prjCfg.PolicyCheck
+	}
+
 	if cmdName == command.Plan && prjCfg.PolicyCheck {
 		ctx.Log.Debug("Building project command context for %s", command.PolicyCheck)
 		steps := prjCfg.Workflow.PolicyCheck.Steps
@@ -282,6 +287,7 @@ func newProjectCommandContext(ctx *command.Context,
 
 	var projectPlanStatus models.ProjectPlanStatus
 	var projectPolicyStatus []models.PolicySetStatus
+	var projectPolicyCheck models.PolicyCheckState
 	var projectPlanRisk *models.PlanRisk
 
 	// Plan status, policy status and plan risk all gate apply, so they must
@@ -292,6 +298,7 @@ func newProjectCommandContext(ctx *command.Context,
 		if project := findProjectInPullStatus(ctx.PullStatus, projCfg.Workspace, projCfg.RepoRelDir, projCfg.Name); project != nil {
 			projectPlanStatus = project.Status
 			projectPolicyStatus = project.PolicyStatus
+			projectPolicyCheck = project.PolicyCheck
 			projectPlanRisk = project.PlanRisk
 		}
 	}
@@ -325,6 +332,7 @@ func newProjectCommandContext(ctx *command.Context,
 		Scope:                           scope,
 		ProjectPlanStatus:               projectPlanStatus,
 		ProjectPolicyStatus:             projectPolicyStatus,
+		ProjectPolicyCheck:              projectPolicyCheck,
 		ProjectPlanRisk:                 projectPlanRisk,
 		Pull:                            ctx.Pull,
 		ProjectName:                     projCfg.Name,

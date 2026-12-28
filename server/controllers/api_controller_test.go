@@ -449,6 +449,37 @@ func TestAPIController_PlanLoadsPullStatusBeforePolicyChecks(t *testing.T) {
 	Equals(t, policyStatus, policyCtx.ProjectPolicyStatus)
 }
 
+// A request that matches no projects must not hide a failed policy check.
+func TestAPIController_NoProjectsKeepsPolicyFailure(t *testing.T) {
+	for name, run := range map[string]func(*controllers.APIController, http.ResponseWriter, *http.Request){
+		"plan": (*controllers.APIController).Plan, "apply": (*controllers.APIController).Apply,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ac, projectCommandBuilder, _ := setup(t)
+			failed := &models.PullStatus{Pull: models.PullRequest{Num: 42}, Projects: []models.ProjectStatus{{Status: models.ErroredPolicyCheckStatus}}}
+			ac.PullStatusFetcher = &recordingPullStatusFetcher{statuses: []*models.PullStatus{failed, failed, failed, failed}}
+			updater := NewMockCommitStatusUpdater()
+			ac.CommitStatusUpdater = updater
+			When(projectCommandBuilder.BuildPlanCommands(Any[*command.Context](), Any[*events.CommentCommand]())).ThenReturn([]command.ProjectContext{}, nil)
+			When(projectCommandBuilder.BuildApplyCommands(Any[*command.Context](), Any[*events.CommentCommand]())).ThenReturn([]command.ProjectContext{}, nil)
+
+			body, err := json.Marshal(controllers.APIRequest{Repository: "Repo", Ref: "main", Type: "Gitlab", PR: 42, Projects: []string{"app"}})
+			Ok(t, err)
+			req, err := http.NewRequest("POST", "", bytes.NewBuffer(body))
+			Ok(t, err)
+			req.Header.Set(atlantisTokenHeader, atlantisToken)
+			run(ac, httptest.NewRecorder(), req)
+
+			verify := func(times InvocationCountMatcher, status models.CommitStatus) {
+				updater.VerifyWasCalled(times).UpdateCombinedCount(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](),
+					Eq(status), Eq(command.PolicyCheck), Any[models.ProjectCounts]())
+			}
+			verify(AtLeast(1), models.FailedCommitStatus)
+			verify(Never(), models.SuccessCommitStatus)
+		})
+	}
+}
+
 func TestAPIController_PlanWithoutPRDoesNotLoadPullStatus(t *testing.T) {
 	ac, _, _ := setup(t)
 	fetcher := &recordingPullStatusFetcher{statuses: []*models.PullStatus{{

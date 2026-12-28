@@ -303,9 +303,108 @@ func Run(t *testing.T, newDB Factory) {
 		_, err := d.UpdatePullWithResults(newPull(1, "sha1"), []command.ProjectResult{res})
 		Ok(t, err)
 
-		status, err := d.UpdatePullWithResults(newPull(1, "sha2"), []command.ProjectResult{planResult(".", "default", "", false)})
+		plan := planResult(".", "default", "", false)
+		plan.PolicyCheckRequired = true
+		status, err := d.UpdatePullWithResults(newPull(1, "sha2"), []command.ProjectResult{plan})
 		Ok(t, err)
 		Equals(t, "alice", status.Projects[0].PolicyStatus[0].Approvals[0].Approver)
+
+		// They don't hold the project back once no policies apply to it.
+		plan.PolicyCheckRequired = false
+		for _, sha := range []string{"sha2", "sha3"} {
+			status, err = d.UpdatePullWithResults(newPull(1, sha), []command.ProjectResult{plan})
+			Ok(t, err)
+			Equals(t, 0, len(status.Projects[0].PolicyStatus))
+		}
+	})
+
+	t.Run("pull status records policy checks apart from plans and applies", func(t *testing.T) {
+		d := newDB(t)
+		result := func(name command.Name, required bool, failure string) command.ProjectResult {
+			res := planResult(".", "default", "", false)
+			res.Command, res.PolicyCheckRequired, res.Failure = name, required, failure
+			if name == command.PolicyCheck || name == command.ApprovePolicies {
+				res.PolicyCheckResults = &models.PolicyCheckResults{}
+			}
+			return res
+		}
+		unfinished := func(name command.Name) command.ProjectResult {
+			res := result(name, false, "")
+			res.PolicyCheckResults, res.Error = nil, errors.New("conftest crashed")
+			return res
+		}
+		for i, step := range []struct {
+			sha    string
+			result command.ProjectResult
+			exp    models.PolicyCheckState
+		}{
+			{"sha1", result(command.Plan, true, ""), models.PolicyCheckPending},
+			// Approves results of an earlier plan.
+			{"sha1", result(command.ApprovePolicies, false, ""), models.PolicyCheckPending},
+			{"sha1", result(command.PolicyCheck, false, "failed"), models.PolicyCheckFailed},
+			{"sha1", result(command.Apply, false, "refused"), models.PolicyCheckFailed},
+			{"sha1", result(command.Import, false, ""), models.PolicyCheckFailed},
+			{"sha1", result(command.ApprovePolicies, false, ""), models.PolicyCheckPassed},
+			{"sha1", result(command.Apply, false, "failed"), models.PolicyCheckPassed},
+			{"sha1", result(command.Apply, false, ""), models.PolicyCheckPassed},
+			{"sha1", result(command.Plan, true, ""), models.PolicyCheckPending},
+			{"sha1", result(command.PolicyCheck, false, ""), models.PolicyCheckPassed},
+			// Approving nothing changes nothing.
+			{"sha1", unfinished(command.ApprovePolicies), models.PolicyCheckPassed},
+			// A check that didn't finish can't be approved.
+			{"sha1", unfinished(command.PolicyCheck), models.PolicyCheckErrored},
+			{"sha1", result(command.ApprovePolicies, false, ""), models.PolicyCheckErrored},
+			{"sha1", unfinished(command.ApprovePolicies), models.PolicyCheckErrored},
+			{"sha1", result(command.Apply, false, "refused"), models.PolicyCheckErrored},
+			{"sha1", result(command.PolicyCheck, false, ""), models.PolicyCheckPassed},
+			// A pass says nothing about the plan of another commit.
+			{"sha2", result(command.Plan, true, ""), models.PolicyCheckPending},
+			{"sha2", result(command.Plan, false, ""), models.PolicyCheckNotRequired},
+		} {
+			_, err := d.UpdatePullWithResults(newPull(1, step.sha), []command.ProjectResult{step.result})
+			Ok(t, err)
+			got, err := d.GetPullStatus(newPull(1, step.sha))
+			Ok(t, err)
+			Assert(t, got.Projects[0].PolicyCheck == step.exp, "step %d: expected %q, got %q", i, step.exp, got.Projects[0].PolicyCheck)
+		}
+	})
+
+	t.Run("pull status keeps policy failures", func(t *testing.T) {
+		d := newDB(t)
+		pull := newPull(1, "sha1")
+		result := func(name command.Name, output command.ProjectCommandOutput) command.ProjectResult {
+			res := planResult(".", "default", "", false)
+			res.Command, res.ProjectCommandOutput = name, output
+			return res
+		}
+		policies := func(sets ...models.PolicySetResult) command.ProjectCommandOutput {
+			return command.ProjectCommandOutput{PolicyCheckResults: &models.PolicyCheckResults{PolicySetResults: sets}}
+		}
+		failure := command.ProjectCommandOutput{Failure: "failed"}
+
+		// A refused apply doesn't replace the failed policy check.
+		_, err := d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.PolicyCheck, failure)})
+		Ok(t, err)
+		status, err := d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.Apply, failure)})
+		Ok(t, err)
+		Equals(t, models.ErroredPolicyCheckStatus, status.Projects[0].Status)
+
+		// A policy set added later is recorded too.
+		_, err = d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.PolicyCheck, policies(models.PolicySetResult{PolicySetName: "old", Passed: true}))})
+		Ok(t, err)
+		status, err = d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.PolicyCheck, policies(
+			models.PolicySetResult{PolicySetName: "new"}, models.PolicySetResult{PolicySetName: "old", Passed: true}))})
+		Ok(t, err)
+		passed := map[string]bool{}
+		for _, set := range status.Projects[0].PolicyStatus {
+			passed[set.PolicySetName] = set.Passed
+		}
+		Equals(t, map[string]bool{"old": true, "new": false}, passed)
+
+		// Once the policies pass, a failed apply is recorded as such.
+		status, err = d.UpdatePullWithResults(pull, []command.ProjectResult{result(command.Apply, failure)})
+		Ok(t, err)
+		Equals(t, models.ErroredApplyStatus, status.Projects[0].Status)
 	})
 
 	t.Run("update project status matches the exact project", func(t *testing.T) {

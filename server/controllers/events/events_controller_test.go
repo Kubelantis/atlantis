@@ -22,6 +22,7 @@ import (
 	. "github.com/petergtz/pegomock/v4"
 	events_controllers "github.com/runatlantis/atlantis/server/controllers/events"
 	"github.com/runatlantis/atlantis/server/controllers/events/mocks"
+	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/events"
 	"github.com/runatlantis/atlantis/server/events/command"
 	emocks "github.com/runatlantis/atlantis/server/events/mocks"
@@ -416,6 +417,38 @@ func TestPost_GithubCommentSuccess(t *testing.T) {
 	ResponseContains(t, w, http.StatusOK, "Processing...")
 
 	cr.VerifyWasCalledOnce().RunCommentCommand(baseRepo, nil, nil, user, 1, &cmd)
+}
+
+// Neither this instance nor any other takes commands from an instance's account.
+func TestPost_GithubCommentByInstanceApp(t *testing.T) {
+	installation, err := federation.Parse([]byte("default_instance: a\ninstances:\n  a: { bot: app-a }\n  b: { bot: app-b, owned_dirs: ['^b/'] }\n  c: { user: user-c, owned_dirs: ['^c/'] }\n"))
+	Ok(t, err)
+	scope, err := federation.NewScope(installation, "a")
+	Ok(t, err)
+	for login, ignored := range map[string]bool{"app-a[bot]": true, "app-b[bot]": true, "app-b": false, "User-C": true, "user-c[bot]": false, "dependabot[bot]": false} {
+		t.Run(login, func(t *testing.T) {
+			e, v, _, _, p, cr, _, vcsClient, cp := setup(t)
+			e.Federation = scope
+			e.EmojiReaction = "eyes"
+			req, _ := http.NewRequest("GET", "", bytes.NewBuffer(nil))
+			req.Header.Set(githubHeader, "issue_comment")
+			When(v.Validate(req, secret)).ThenReturn([]byte(`{"action": "created"}`), nil)
+			user := models.User{Username: login}
+			cmd := events.CommentCommand{}
+			When(p.ParseGithubIssueCommentEvent(Any[logging.SimpleLogging](), Any[*github.IssueCommentEvent]())).ThenReturn(models.Repo{}, user, 1, nil)
+			When(cp.Parse("", models.Github)).ThenReturn(events.CommentParseResult{Command: &cmd})
+			w := httptest.NewRecorder()
+			e.Post(w, req)
+
+			times := 1
+			if ignored {
+				times = 0
+				ResponseContains(t, w, http.StatusOK, "Ignoring comment by an instance's account")
+			}
+			cr.VerifyWasCalled(Times(times)).RunCommentCommand(models.Repo{}, nil, nil, user, 1, &cmd)
+			vcsClient.VerifyWasCalled(Times(times)).ReactToComment(Any[logging.SimpleLogging](), Any[models.Repo](), Any[int](), Any[int64](), Any[string]())
+		})
+	}
 }
 
 func TestPost_GithubCommentReaction(t *testing.T) {

@@ -13,10 +13,12 @@
 {{ end -}}
 {{ if ne .DisableApplyAll true -}}
 {{ if and (gt (len .Results) 0) (not .PlansDeleted) -}}
+{{ if .CanApprovePolicies -}}
 * :heavy_check_mark: Para **aprobar** todos los planes pendientes de esta {{ .VcsRequestType }}, comenta:
   ```shell
   {{ .ExecutableName }} approve_policies
   ```
+{{ end -}}
 * :put_litter_in_its_place: Para **eliminar** todos los planes y bloqueos de esta {{ .VcsRequestType }}, comenta:
   ```shell
   {{ .ExecutableName }} unlock

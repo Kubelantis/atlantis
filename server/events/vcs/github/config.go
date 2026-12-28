@@ -6,4 +6,7 @@ package github
 // GithubConfig allows for custom github-specific functionality and behavior
 type Config struct {
 	AllowMergeableBypassApply bool
+	// OtherInstances are the commit status names of the other federation mode
+	// instances. AllowMergeableBypassApply ignores their apply checks too.
+	OtherInstances []string
 }

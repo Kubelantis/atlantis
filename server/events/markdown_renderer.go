@@ -69,6 +69,9 @@ type commonData struct {
 	HideUnchangedPlanComments bool
 	QuietPolicyChecks         bool
 	VcsRequestType            string
+	// CanApprovePolicies is true if a project has failed policies. A policy
+	// check that didn't finish can't be approved.
+	CanApprovePolicies bool
 }
 
 // errData is data about an error response.
@@ -365,6 +368,9 @@ func (m *MarkdownRenderer) renderProjectResults(ctx *command.Context, results []
 			if common.CommandName == applyCommandTitle {
 				numApplyFailures++
 			}
+		}
+		if result.PolicyCheckResults != nil && !resultData.IsSuccessful {
+			common.CanApprovePolicies = true
 		}
 		resultsTmplData = append(resultsTmplData, resultData)
 	}

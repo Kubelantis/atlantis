@@ -134,6 +134,16 @@ spec:
                       - tier
                       - updates
                       type: object
+                    policyCheck:
+                      description: |-
+                        PolicyCheck is the state of the policy check of the latest plan. It's
+                        empty if no policies apply to the project.
+                      enum:
+                      - pending
+                      - passed
+                      - failed
+                      - errored
+                      type: string
                     policyStatus:
                       items:
                         description: PolicySetStatus mirrors models.PolicySetStatus.

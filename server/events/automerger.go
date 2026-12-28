@@ -15,6 +15,9 @@ type AutoMerger struct {
 	VCSClient             vcs.Client
 	GlobalAutomerge       bool
 	GlobalAutomergeMethod string
+	// Instances, if set, holds back the merge until every federation mode
+	// instance is done with the pull request.
+	Instances *InstanceGate
 }
 
 func (c *AutoMerger) automerge(ctx *command.Context, pullStatus models.PullStatus, deleteSourceBranchOnMerge bool, mergeMethod string) {
@@ -26,10 +29,23 @@ func (c *AutoMerger) automerge(ctx *command.Context, pullStatus models.PullStatu
 		}
 	}
 
-	// Comment that we're automerging the pull request.
-	if err := c.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, automergeComment, command.Apply.String()); err != nil {
-		ctx.Log.Err("failed to comment about automerge: %s", err)
-		// Commenting isn't required so continue.
+	if c.Instances != nil {
+		if c.alreadyMerged(ctx) {
+			return
+		}
+		// This comes last, with nothing slow after it: an instance that starts
+		// a command sets its status to pending, which must be seen here.
+		waiting, err := c.Instances.NotDone(ctx.Log, ctx.Pull)
+		if err != nil {
+			ctx.Log.Err("not automerging: %s", err)
+			return
+		}
+		if waiting != "" {
+			ctx.Log.Info("not automerging because %s", waiting)
+			return
+		}
+	} else {
+		c.commentAutomerge(ctx)
 	}
 
 	// Fall back to the server-side default merge method when the comment
@@ -43,16 +59,49 @@ func (c *AutoMerger) automerge(ctx *command.Context, pullStatus models.PullStatu
 	var pullOptions models.PullRequestOptions
 	pullOptions.DeleteSourceBranchOnMerge = deleteSourceBranchOnMerge
 	pullOptions.MergeMethod = mergeMethod
+	if c.Instances != nil {
+		// The statuses were read for this commit only.
+		pullOptions.HeadCommit = ctx.Pull.HeadCommit
+	}
 	err := c.VCSClient.MergePull(ctx.Log, ctx.Pull, pullOptions)
 
 	if err != nil {
+		if c.Instances != nil && c.alreadyMerged(ctx) {
+			return
+		}
 		ctx.Log.Err("automerging failed: %s", err)
 
 		failureComment := fmt.Sprintf("Automerging failed:\n```\n%s\n```", err)
 		if commentErr := c.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, failureComment, command.Apply.String()); commentErr != nil {
 			ctx.Log.Err("failed to comment about automerge failing: %s", err)
 		}
+		return
 	}
+	if c.Instances != nil {
+		c.commentAutomerge(ctx)
+	}
+}
+
+// commentAutomerge says that the pull request is automerged.
+func (c *AutoMerger) commentAutomerge(ctx *command.Context) {
+	if err := c.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, automergeComment, command.Apply.String()); err != nil {
+		ctx.Log.Err("failed to comment about automerge: %s", err)
+		// Commenting isn't required so continue.
+	}
+}
+
+// alreadyMerged reports whether another instance merged the pull request. Two
+// that finish together may both find that all are done.
+func (c *AutoMerger) alreadyMerged(ctx *command.Context) bool {
+	merged, err := c.Instances.Client.PullIsMerged(ctx.Log, ctx.Pull)
+	if err != nil {
+		ctx.Log.Warn("checking whether the pull request is merged: %s", err)
+		return false
+	}
+	if merged {
+		ctx.Log.Info("another instance has merged the pull request")
+	}
+	return merged
 }
 
 // automergeEnabled returns true if automerging is enabled in this context.

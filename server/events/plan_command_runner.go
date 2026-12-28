@@ -27,6 +27,10 @@ func GenerateLockID(projCtx command.ProjectContext) string {
 	return models.GenerateLockKey(project, projCtx.Workspace)
 }
 
+// statusNotResetComment is posted when a plan was made but an earlier apply or
+// policy check status couldn't be replaced.
+const statusNotResetComment = "**Plan Error**: the commit statuses couldn't be updated, so the plan status isn't successful and the pull request won't be merged. Run `plan` again."
+
 func NewPlanCommandRunner(
 	silenceVCSStatusNoPlans bool,
 	silenceVCSStatusNoProjects bool,
@@ -107,6 +111,9 @@ type PlanCommandRunner struct {
 	pullReqStatusFetcher  vcs.PullReqStatusFetcher
 	SilencePRComments     []string
 	PendingApplyStatus    bool
+	// FederationMode is true if other instances rely on this server's
+	// statuses to know when the pull request can be merged.
+	FederationMode bool
 }
 
 func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
@@ -166,7 +173,9 @@ func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
 		}
 		return
 	}
-	p.updatePendingCommitStatus(ctx, command.Plan)
+	if !p.startPlanStatus(ctx, AutoplanCommand{}) {
+		return
+	}
 
 	// discard previous plans that might not be relevant anymore
 	ctx.Log.Debug("deleting previous plans and locks")
@@ -196,12 +205,11 @@ func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
 
 	p.publishPlanStatuses(projectCmds, result, models.SuccessCommitStatus)
 	p.pullUpdater.updatePull(ctx, AutoplanCommand{}, result)
-	p.updateCommitStatus(ctx, pullStatus, command.Plan)
-	p.updateCommitStatus(ctx, pullStatus, command.Apply)
+	runPolicyChecks := len(policyCheckCmds) > 0 && !result.HasErrors() && !result.PlansDeleted
+	p.publishCombinedStatuses(ctx, pullStatus, runPolicyChecks)
 
 	// Check if there are any planned projects and if there are any errors or if plans are being deleted
-	if len(policyCheckCmds) > 0 &&
-		(!result.HasErrors() && !result.PlansDeleted) {
+	if runPolicyChecks {
 		// Run policy_check command
 		ctx.Log.Info("Running policy_checks for all plans")
 
@@ -212,6 +220,9 @@ func (p *PlanCommandRunner) runAutoplan(ctx *command.Context) {
 		ctx.PullStatus = &pullStatus
 
 		p.policyCheckCommandRunner.Run(ctx, policyCheckCmds)
+	} else if p.FederationMode && len(policyCheckCmds) == 0 && !result.HasErrors() {
+		// Other instances wait for this status, also when no policies are set up.
+		p.policyCheckCommandRunner.Run(ctx, nil)
 	}
 }
 
@@ -264,7 +275,11 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 		}
 		noProjectPullStatus = &pullStatus
 	}
-	if len(projectCmds) == 0 && p.SilenceNoProjects {
+	silent := p.SilenceNoProjects || cmd.IsShared()
+	if len(projectCmds) == 0 && (silent || (p.FederationMode && cmd.IsForSpecificProject())) {
+		if !silent {
+			p.pullUpdater.updatePull(ctx, cmd, command.Result{})
+		}
 		if cmd.IsForSpecificProject() {
 			ctx.Log.Info("determined there was no project to run plan in")
 		}
@@ -276,6 +291,10 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 					ctx.Log.Warn("unable to fetch pull status: %s", err)
 					return
 				}
+				if pullStatus == nil && p.FederationMode {
+					ctx.Log.Info("not setting statuses because this instance hasn't planned the pull request")
+					return
+				}
 				if pullStatus == nil {
 					// default to 0/0
 					ctx.Log.Debug("setting VCS status to 0/0 success as no previous state was found")
@@ -284,7 +303,15 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 					}
 					return
 				}
+				if err := pullStatusFreshnessError(pull, pullStatus.Pull, "recorded plan status"); err != nil {
+					ctx.Log.Warn("not setting statuses because %s", err)
+					return
+				}
 				ctx.Log.Debug("resetting VCS status")
+				if p.FederationMode {
+					p.publishCombinedStatuses(ctx, *pullStatus, false)
+					return
+				}
 				p.updateCommitStatus(ctx, *pullStatus, command.Plan)
 			} else {
 				// With a generic plan, we set successful commit statuses
@@ -310,7 +337,9 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 	}
 	projectCmds, policyCheckCmds := p.partitionProjectCmds(ctx, projectCmds)
 	if len(projectCmds) > 0 {
-		p.updatePendingCommitStatus(ctx, command.Plan)
+		if !p.startPlanStatus(ctx, cmd) {
+			return
+		}
 	}
 
 	// if the plan is generic, new plans will be generated based on changes
@@ -352,8 +381,7 @@ func (p *PlanCommandRunner) run(ctx *command.Context, cmd *CommentCommand) {
 
 	p.publishPlanStatuses(projectCmds, result, models.SuccessCommitStatus)
 	p.pullUpdater.updatePull(ctx, cmd, result)
-	p.updateCommitStatus(ctx, pullStatus, command.Plan)
-	p.updateCommitStatus(ctx, pullStatus, command.Apply)
+	p.publishCombinedStatuses(ctx, pullStatus, len(policyCheckCmds) > 0 && !result.HasErrors() && !result.PlansDeleted)
 
 	// Runs policy checks step after all plans are successful.
 	// This step does not approve any policies that require approval.
@@ -415,17 +443,67 @@ func (p *PlanCommandRunner) ShouldSkipPreWorkflowHooks(ctx *command.Context, cmd
 	return MarkCommandSkippedIfIgnoredTarget(ctx, command.Plan, cmd, p.prjCmdBuilder)
 }
 
-func (p *PlanCommandRunner) updatePendingCommitStatus(ctx *command.Context, commandName command.Name) {
+// startPlanStatus sets the plan status to pending and returns whether to go on
+// planning. In federation mode other instances merge on an earlier successful
+// status, so without replacing it nothing may change.
+func (p *PlanCommandRunner) startPlanStatus(ctx *command.Context, cmd PullCommand) bool {
+	if p.updatePendingCommitStatus(ctx, command.Plan) || !p.FederationMode {
+		return true
+	}
+	p.handleNoProjectPlanStateError(ctx, cmd, errors.New("setting the plan status to pending: nothing was planned, because other instances could take an earlier status for the result; try again"))
+	return false
+}
+
+// updatePendingCommitStatus returns whether the status is set, or silenced.
+func (p *PlanCommandRunner) updatePendingCommitStatus(ctx *command.Context, commandName command.Name) bool {
 	if p.silenceVCSStatusNoProjects {
 		ctx.Log.Debug("silence enabled - not setting pending VCS status")
-		return
+		return true
 	}
 	if err := p.commitStatusUpdater.UpdateCombined(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.PendingCommitStatus, commandName); err != nil {
 		ctx.Log.Warn("unable to update commit status: %s", err)
+		return false
+	}
+	return true
+}
+
+// publishCombinedStatuses sets the plan and apply statuses after a plan. In
+// federation mode a successful plan status comes last: until then, earlier
+// successful policy check and apply statuses must not make the new plan look
+// done to the other instances.
+func (p *PlanCommandRunner) publishCombinedStatuses(ctx *command.Context, pullStatus models.PullStatus, policyChecksFollow bool) {
+	if !p.FederationMode {
+		p.updateCommitStatus(ctx, pullStatus, command.Plan)
+		p.updateCommitStatus(ctx, pullStatus, command.Apply)
+		return
+	}
+	if err := pullStatusFreshnessError(ctx.Pull, pullStatus.Pull, "recorded plan status"); err != nil {
+		ctx.Log.Warn("not setting statuses because %s", err)
+		return
+	}
+	policyChecksPending := policyChecksFollow || slices.ContainsFunc(pullStatus.Projects, func(project models.ProjectStatus) bool {
+		return project.PolicyCheck == models.PolicyCheckPending
+	})
+	reset := !policyChecksPending || p.updatePendingCommitStatus(ctx, command.PolicyCheck)
+	reset = p.updateCommitStatus(ctx, pullStatus, command.Apply) && reset
+	if reset {
+		p.updateCommitStatus(ctx, pullStatus, command.Plan)
+		return
+	}
+
+	// An earlier successful status may still be there. The plan status isn't
+	// successful at this point and must stay so.
+	ctx.CommandHasErrors = true
+	if err := p.commitStatusUpdater.UpdateCombined(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.FailedCommitStatus, command.Plan); err != nil {
+		ctx.Log.Warn("unable to update commit status: %s", err)
+	}
+	if err := p.pullUpdater.VCSClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, statusNotResetComment, command.Plan.String()); err != nil {
+		ctx.Log.Err("unable to comment on pull request: %s", err)
 	}
 }
 
-func (p *PlanCommandRunner) updateCommitStatus(ctx *command.Context, pullStatus models.PullStatus, commandName command.Name) {
+// updateCommitStatus returns whether the status is set, or needs no update.
+func (p *PlanCommandRunner) updateCommitStatus(ctx *command.Context, pullStatus models.PullStatus, commandName command.Name) bool {
 	var numSuccess int
 	var numErrored int
 	var numNoChanges int
@@ -453,8 +531,12 @@ func (p *PlanCommandRunner) updateCommitStatus(ctx *command.Context, pullStatus 
 			// When there are planned changes that haven't been applied yet:
 			// - GitLab: Set status to pending if PendingApplyStatus is enabled
 			//           This prevents MR merging until all applies complete
+			// - Federation mode: Set status to pending, because the other
+			//           instances merge once every apply status is successful
 			// - Other VCS: Leave status unchanged (existing behavior)
-			if ctx.Pull.BaseRepo.VCSHost.Type == models.Gitlab && p.PendingApplyStatus {
+			if p.FederationMode {
+				status = models.PendingCommitStatus
+			} else if ctx.Pull.BaseRepo.VCSHost.Type == models.Gitlab && p.PendingApplyStatus {
 				ctx.Log.Debug("Pending Apply Status is set. Pipeline status will be marked as pending since there are changes to apply")
 				status = models.PendingCommitStatus
 			} else {
@@ -463,7 +545,7 @@ func (p *PlanCommandRunner) updateCommitStatus(ctx *command.Context, pullStatus 
 					ctx.Log.Warn("Flag --pending-apply-status is not yet supported by your VCS. Pipeline status will not be marked as pending")
 				}
 				// Otherwise, status remains SuccessCommitStatus (no update needed)
-				return
+				return true
 			}
 		}
 	}
@@ -477,7 +559,9 @@ func (p *PlanCommandRunner) updateCommitStatus(ctx *command.Context, pullStatus 
 		models.ProjectCounts{Success: numSuccess, Total: len(pullStatus.Projects), Errored: numErrored, NoChanges: numNoChanges},
 	); err != nil {
 		ctx.Log.Warn("unable to update commit status: %s", err)
+		return false
 	}
+	return true
 }
 
 // deletePlans deletes all plans generated in this ctx.

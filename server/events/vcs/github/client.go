@@ -859,6 +859,9 @@ func (g *Client) IsMergeableMinusApply(logger logging.SimpleLogging, repo models
 			// Ignore atlantis apply check(s)
 			continue
 		}
+		if g.isOtherInstanceApplyCheck(string(requiredCheck)) {
+			continue
+		}
 		if !slices.Contains(ignoreVCSStatusNames, GetVCSStatusNameFromRequiredCheck(requiredCheck)) && !ExpectedCheckPassed(requiredCheck, checkRuns, statusContexts, vcsstatusname) {
 			logger.Debug("%s: Expected Required Check: %s VCS Status Name: %s Ignore VCS Status Names: %s", notMergeablePrefix, requiredCheck, vcsstatusname, ignoreVCSStatusNames)
 			return false, nil
@@ -876,6 +879,16 @@ func (g *Client) IsMergeableMinusApply(logger logging.SimpleLogging, repo models
 	}
 
 	return true, nil
+}
+
+// isOtherInstanceApplyCheck reports whether requiredCheck is the combined or a
+// project apply check of another federation mode instance. Instances that
+// waited for each other's applies would never start.
+func (g *Client) isOtherInstanceApplyCheck(requiredCheck string) bool {
+	return slices.ContainsFunc(g.config.OtherInstances, func(statusName string) bool {
+		apply := fmt.Sprintf("%s/%s", statusName, command.Apply.String())
+		return requiredCheck == apply || strings.HasPrefix(requiredCheck, apply+": ")
+	})
 }
 
 func GetVCSStatusNameFromRequiredCheck(requiredCheck githubv4.String) string {
@@ -1002,6 +1015,47 @@ func (g *Client) UpdateStatus(logger logging.SimpleLogging, repo models.Repo, pu
 	return err
 }
 
+// LatestStatuses returns the latest status of commit for each of contexts that
+// has one, and who set it.
+func (g *Client) LatestStatuses(logger logging.SimpleLogging, repo models.Repo, commit string, contexts []string) (map[string]models.ReportedStatus, error) {
+	latest := make(map[string]models.ReportedStatus, len(contexts))
+	opts := &github.ListOptions{PerPage: 100}
+	for {
+		// The combined status endpoint doesn't say who set a status. This one
+		// lists every status ever set for the commit, newest first.
+		statuses, resp, err := g.client.Repositories.ListStatuses(g.ctx, repo.Owner, repo.Name, commit, opts)
+		if resp != nil {
+			logger.Debug("GET /repos/%v/%v/commits/%s/statuses returned: %v", repo.Owner, repo.Name, commit, resp.StatusCode)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("listing commit statuses: %w", err)
+		}
+		for _, status := range statuses {
+			name := status.GetContext()
+			if _, seen := latest[name]; seen || !slices.Contains(contexts, name) {
+				continue
+			}
+			latest[name] = models.ReportedStatus{
+				Success: status.GetState() == "success",
+				Creator: status.GetCreator().GetLogin(),
+			}
+		}
+		if len(latest) == len(contexts) || resp.NextPage == 0 {
+			return latest, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}
+
+// PullIsMerged reports whether pull has been merged.
+func (g *Client) PullIsMerged(logger logging.SimpleLogging, pull models.PullRequest) (bool, error) {
+	ghPull, err := g.GetPullRequest(logger, pull.BaseRepo, pull.Num)
+	if err != nil {
+		return false, err
+	}
+	return ghPull.GetMerged(), nil
+}
+
 // MergePull merges the pull request.
 func (g *Client) MergePull(logger logging.SimpleLogging, pull models.PullRequest, pullOptions models.PullRequestOptions) error {
 	logger.Debug("Merging GitHub pull request %d", pull.Num)
@@ -1056,6 +1110,7 @@ func (g *Client) MergePull(logger logging.SimpleLogging, pull models.PullRequest
 	// Now we're ready to make our API call to merge the pull request.
 	options := &github.PullRequestOptions{
 		MergeMethod: method,
+		SHA:         pullOptions.HeadCommit,
 	}
 	logger.Debug("PUT /repos/%v/%v/pulls/%d/merge", repo.Owner, repo.Name, pull.Num)
 	mergeResult, resp, err := g.client.PullRequests.Merge(

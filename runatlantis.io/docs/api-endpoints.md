@@ -1132,6 +1132,17 @@ curl --request GET 'https://<ATLANTIS_HOST_NAME>/status'
 }
 ```
 
+In [federation mode](federation-mode.md#check-that-every-instance-has-the-same-map), the response also has the instance's name and the hash of its installation map. `/healthz` and `/readyz` have them too:
+
+```json
+{
+  "installation_map": {
+    "instance": "aws-prod",
+    "sha256": "<64 hexadecimal digits>"
+  }
+}
+```
+
 ### GET /healthz
 
 #### Description

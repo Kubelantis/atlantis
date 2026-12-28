@@ -7,6 +7,8 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/runatlantis/atlantis/server/core/db"
@@ -130,4 +132,53 @@ func TestPullStatusExistsIgnoresVCSHost(t *testing.T) {
 	Ok(t, d.DeletePullStatus(pull))
 	ok, _ = d.PullStatusExists("org/repo", 4)
 	Assert(t, !ok, "deleted status must be gone")
+}
+
+// If its CRD is outdated, the API server drops the policy check state without
+// an error. A plan must not be recorded as if no policies applied to it.
+func TestPolicyCheckNotStored(t *testing.T) {
+	d, c, _ := newDB(t)
+	ctx := context.Background()
+	getCRD := func() (*unstructured.Unstructured, map[string]any) {
+		crd := &unstructured.Unstructured{}
+		crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
+		Ok(t, c.Get(ctx, client.ObjectKey{Name: "pullstatuses.atlantis.runatlantis.io"}, crd))
+		version := crd.Object["spec"].(map[string]any)["versions"].([]any)[0].(map[string]any)
+		fields, found, err := unstructured.NestedFieldNoCopy(version, "schema", "openAPIV3Schema", "properties", "spec", "properties", "projects", "items", "properties")
+		Ok(t, err)
+		Assert(t, found, "expected project fields in the CRD")
+		return crd, fields.(map[string]any)
+	}
+	crd, fields := getCRD()
+	field := fields["policyCheck"]
+	delete(fields, "policyCheck")
+	Ok(t, c.Update(ctx, crd))
+	plan := command.ProjectResult{
+		Command: command.Plan, RepoRelDir: ".", Workspace: "default", PolicyCheckRequired: true,
+		ProjectCommandOutput: command.ProjectCommandOutput{PlanSuccess: &models.PlanSuccess{TerraformOutput: "Plan: 1 to add, 0 to change, 0 to destroy."}},
+	}
+	pull := models.PullRequest{Num: 1, HeadCommit: "sha", BaseRepo: models.Repo{FullName: "org/repo"}}
+	// The API server takes a moment to use a changed CRD.
+	eventually := func(done func(error) bool) error {
+		var err error
+		for range 100 {
+			if _, err = d.UpdatePullWithResults(pull, []command.ProjectResult{plan}); done(err) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return err
+	}
+	t.Cleanup(func() {
+		crd, fields := getCRD()
+		fields["policyCheck"] = field
+		Ok(t, c.Update(ctx, crd))
+		Ok(t, eventually(func(err error) bool { return err == nil }))
+	})
+
+	ErrContains(t, "CRD is outdated", eventually(func(err error) bool { return err != nil }))
+	// Creating the record fails too, not only updating it.
+	pull.Num = 2
+	_, err := d.UpdatePullWithResults(pull, []command.ProjectResult{plan})
+	ErrContains(t, "CRD is outdated", err)
 }

@@ -3219,6 +3219,54 @@ func TestDefaultProjectCommandRunner_Import(t *testing.T) {
 	}
 }
 
+// Once a step has started, the state can have changed, even if that step or a
+// later one fails.
+func TestDefaultProjectCommandRunner_StateChangeFailed(t *testing.T) {
+	for name, c := range map[string]struct {
+		locked  bool
+		started bool
+	}{
+		"locked by another pull request": {true, false},
+		"later step fails":               {false, true},
+	} {
+		for _, cmdName := range []command.Name{command.Import, command.State} {
+			t.Run(name+", "+cmdName.String(), func(t *testing.T) {
+				RegisterMockTestingT(t)
+				step, workingDir, locker := mocks.NewMockStepRunner(), mocks.NewMockWorkingDir(), mocks.NewMockProjectLocker()
+				runner := events.DefaultProjectCommandRunner{
+					Locker: locker, LockURLGenerator: mockURLGenerator{}, WorkingDir: workingDir, WorkingDirLocker: events.NewDefaultWorkingDirLocker(),
+					InitStepRunner: step, ImportStepRunner: step, StateRmStepRunner: step, PlanStepRunner: step,
+					CommandRequirementHandler: &events.DefaultCommandRequirementHandler{WorkingDir: workingDir},
+				}
+				mutate := map[command.Name]string{command.Import: "import", command.State: "state_rm"}[cmdName]
+				ctx := command.ProjectContext{
+					Log: logging.NewNoopLogger(t), CommandName: cmdName, Workspace: "default", RepoRelDir: ".", RePlanCmd: "atlantis plan -d . -- addr id",
+					Steps: []valid.Step{{StepName: mutate}, {StepName: "plan"}},
+				}
+				When(workingDir.Clone(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest](), Any[string]())).ThenReturn(t.TempDir(), nil)
+				When(workingDir.GitReadLock(Any[models.Repo](), Any[models.PullRequest](), Any[string]())).ThenReturn(func() {})
+				When(locker.TryLock(Any[logging.SimpleLogging](), Any[models.PullRequest](), Any[models.User](), Any[string](), Any[models.Project](), AnyBool())).
+					ThenReturn(&events.TryLockResponse{LockAcquired: !c.locked, LockFailureReason: "locked", LockKey: "key"}, nil)
+				stepErr := errors.New("step failed")
+				When(step.Run(Any[command.ProjectContext](), Any[[]string](), Any[string](), Any[map[string]string]())).
+					ThenReturn("changed the state", nil).ThenReturn("", stepErr)
+
+				res := runner.Import
+				if cmdName == command.State {
+					res = runner.StateRm
+				}
+				err := res(ctx).Error
+				var failed events.StateChangeFailedErr
+				Equals(t, c.started, errors.As(err, &failed))
+				if c.started {
+					Assert(t, errors.Is(err, stepErr), "the cause must be kept")
+					Equals(t, "step failed\nchanged the state\n\nThe state may have changed, so the project can't be applied until it's planned again: atlantis plan -d .", err.Error())
+				}
+			})
+		}
+	}
+}
+
 type mockURLGenerator struct{}
 
 func (m mockURLGenerator) GenerateLockURL(lockID string) string {

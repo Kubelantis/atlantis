@@ -232,3 +232,40 @@ func TestClient_ExchangeCodeErrorOmitsCode(t *testing.T) {
 	Assert(t, !strings.Contains(err.Error(), "s3cr3t-manifest-code"), "the error contains the code: %s", err)
 	Assert(t, !strings.Contains(logger.GetHistory(), "s3cr3t-manifest-code"), "the code was logged: %s", logger.GetHistory())
 }
+
+func TestAppCredentials_SlugFromKey(t *testing.T) {
+	defer disableSSLVerification()()
+	testServer, err := testdata.GithubAppTestServer(t)
+	Ok(t, err)
+
+	// The configured slug is wrong on purpose: only the key counts.
+	appCreds := &github.AppCredentials{
+		AppID:    1,
+		Key:      []byte(testdata.PrivateKey),
+		Hostname: testServer,
+		AppSlug:  "some-other-app",
+	}
+	slug, err := appCreds.SlugFromKey(t.Context())
+	Ok(t, err)
+	Equals(t, "octoapp", slug)
+
+	appCreds.Key = []byte("not a key")
+	_, err = appCreds.SlugFromKey(t.Context())
+	Assert(t, err != nil, "an invalid key must be an error")
+}
+
+func TestUserCredentials_LoginFromToken(t *testing.T) {
+	defer disableSSLVerification()()
+	testServer, err := testdata.GithubAppTestServer(t)
+	Ok(t, err)
+
+	// The configured user is wrong on purpose: only the token counts.
+	creds := &github.UserCredentials{User: "someone", Token: testdata.UserToken}
+	login, err := creds.LoginFromToken(t.Context(), testServer)
+	Ok(t, err)
+	Equals(t, "Octouser", login)
+
+	creds.Token = "wrong"
+	_, err = creds.LoginFromToken(t.Context(), testServer)
+	Assert(t, err != nil, "an invalid token must be an error")
+}

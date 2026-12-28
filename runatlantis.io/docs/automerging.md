@@ -24,6 +24,9 @@ Automerging can be enabled either by:
     to be configured under the `projects` key.
     :::
 
+In [federation mode](federation-mode.md#automerge), neither applies: the installation map
+sets automerge for all instances.
+
 ## How to Disable
 
 If automerge is enabled, you can disable it for a single `atlantis apply`

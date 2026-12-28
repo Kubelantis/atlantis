@@ -5,10 +5,12 @@ Se ejecutó {{ .Command }} para {{ if $result.ProjectName }}proyecto: `{{ $resul
 {{ $result.Rendered }}
 {{ if ne .DisableApplyAll true -}}
 ---
+{{ if .CanApprovePolicies -}}
 * :heavy_check_mark: Para **aprobar** todos los planes pendientes de esta {{ .VcsRequestType }}, comenta:
   ```shell
   {{ .ExecutableName }} approve_policies
   ```
+{{ end -}}
 * :put_litter_in_its_place: Para **eliminar** todos los planes y bloqueos de esta {{ .VcsRequestType }}, comenta:
   ```shell
   {{ .ExecutableName }} unlock

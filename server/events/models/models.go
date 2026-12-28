@@ -252,6 +252,17 @@ type PullRequestOptions struct {
 	// MergeMethod specifies the merge method for the VCS
 	// Implemented only for Github
 	MergeMethod string
+	// HeadCommit, if set, makes the merge fail unless it's still the head of
+	// the pull request.
+	// Implemented only for Github
+	HeadCommit string
+}
+
+// ReportedStatus is a commit status as read back from the VCS host.
+type ReportedStatus struct {
+	Success bool
+	// Creator is the login of whoever set the status.
+	Creator string
 }
 
 type PullRequestState int
@@ -847,7 +858,36 @@ type ProjectStatus struct {
 	Status ProjectPlanStatus
 	// PlanRisk is the risk assessment of the latest plan, if enabled.
 	PlanRisk *PlanRisk `json:",omitempty"`
+	// PolicyCheck is the state of the policy check of the latest plan. Unlike
+	// Status, it doesn't change when the project is applied or its plan is
+	// discarded.
+	PolicyCheck PolicyCheckState `json:",omitempty"`
 }
+
+// PolicyCheckState says whether the policies of a project's latest plan were
+// checked.
+type PolicyCheckState string
+
+const (
+	// PolicyCheckNotRequired means that no policies apply to the project. It's
+	// also what records from before this state existed have.
+	PolicyCheckNotRequired PolicyCheckState = ""
+	// PolicyCheckPending means that the policies haven't been checked, also if
+	// the check was skipped.
+	PolicyCheckPending PolicyCheckState = "pending"
+	// PolicyCheckPassed means that the policies passed or were approved.
+	PolicyCheckPassed PolicyCheckState = "passed"
+	// PolicyCheckFailed means that failed policies need approval.
+	PolicyCheckFailed PolicyCheckState = "failed"
+	// PolicyCheckErrored means that the check didn't finish, so it isn't known
+	// what the policies say. It can't be approved, only run again.
+	PolicyCheckErrored PolicyCheckState = "errored"
+)
+
+// ErrPoliciesFailed is wrapped by the error of a policy check that finished and
+// found violations, which can be approved. Any other error means that the check
+// didn't finish.
+var ErrPoliciesFailed = errors.New("some policies failed")
 
 // ProjectPlanStatus is the status of where this project is at in the planning
 // cycle.

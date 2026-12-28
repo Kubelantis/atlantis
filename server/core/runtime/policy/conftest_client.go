@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -318,14 +319,15 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 
 	inputFile := filepath.Join(workdir, ctx.GetShowResultFileName())
 	var policySetResults []models.PolicySetResult
-	var combinedErr error
+	var failedErr error
+	var execErr error
 
 	for _, policySet := range ctx.PolicySets.PolicySets {
 		path, resolveErr := c.SourceResolver.Resolve(policySet)
 
-		// Let's not fail the whole step because of a single failure. Log and fail silently
+		// Go on with the other policy sets, to report all errors at once.
 		if resolveErr != nil {
-			ctx.Log.Err("Error resolving policyset %s. err: %s", policySet.Name, resolveErr.Error())
+			execErr = errors.Join(execErr, fmt.Errorf("policy_set: %s: resolving source: %w", policySet.Name, resolveErr))
 			continue
 		}
 
@@ -341,12 +343,11 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 		cmdOutput, cmdErr := c.Exec.CombinedOutput(serializedArgs, envs, workdir)
 
 		if cmdErr != nil {
-			// Since we're running conftest for each policyset, individual command errors should be concatenated.
-			if isValidConftestOutput(cmdOutput) {
-				combinedErr = errors.Join(combinedErr, fmt.Errorf("policy_set: %s: conftest: some policies failed", policySet.Name))
-			} else {
-				combinedErr = errors.Join(combinedErr, fmt.Errorf("policy_set: %s: conftest: %s", policySet.Name, cmdOutput))
+			if !foundViolations(cmdOutput, cmdErr) {
+				execErr = errors.Join(execErr, fmt.Errorf("policy_set: %s: running conftest: %w: %s", policySet.Name, cmdErr, c.sanitizeOutput(inputFile, cmdOutput)))
+				continue
 			}
+			failedErr = errors.Join(failedErr, fmt.Errorf("policy_set: %s: conftest: %w", policySet.Name, models.ErrPoliciesFailed))
 		}
 
 		passed := true
@@ -367,19 +368,19 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 		)
 		if regexErr != nil {
 			// RegexValidator runs at config-parse time so this is in theory
-			// unreachable. Fail closed with a synthetic failing result so the
-			// project surfaces the misconfiguration rather than silently
-			// passing without this policy set.
-			ctx.Log.Err("invalid policy_item_regex for policy set %q: %v", policySet.Name, regexErr)
-			policySetResults = append(policySetResults, models.PolicySetResult{
-				PolicySetName:    policySet.Name,
-				PolicyOutput:     fmt.Sprintf("invalid policy_item_regex %q: %v", policySet.PolicyItemRegex, regexErr),
-				ReqApprovalCount: policySet.ApproveCount,
-				PolicyItemRegex:  policySet.PolicyItemRegex,
-			})
+			// unreachable.
+			execErr = errors.Join(execErr, regexErr)
 			continue
 		}
 		policySetResults = append(policySetResults, *result)
+	}
+
+	if execErr != nil {
+		// Must not wrap ErrPoliciesFailed, or the check could be approved.
+		if failedErr != nil {
+			execErr = fmt.Errorf("%w\n%s", execErr, failedErr)
+		}
+		return "", execErr
 	}
 
 	if policySetResults == nil {
@@ -400,10 +401,10 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 	// Write policy check results to a file which can be used by custom workflow run steps for metrics, notifications, etc.
 	policyCheckResultFile := filepath.Join(workdir, ctx.GetPolicyCheckResultFileName())
 	if writeErr := os.WriteFile(policyCheckResultFile, marshaledStatus, 0600); writeErr != nil {
-		combinedErr = errors.Join(combinedErr, writeErr)
+		return "", fmt.Errorf("writing policy check results: %w", writeErr)
 	}
 
-	return string(marshaledStatus), combinedErr
+	return string(marshaledStatus), failedErr
 
 }
 
@@ -457,14 +458,27 @@ func getDefaultVersion() (*version.Version, error) {
 	return wrappedVersion, nil
 }
 
-// Checks if output from conftest is a valid output.
-func isValidConftestOutput(output string) bool {
-
-	r := regexp.MustCompile(`^(WARN|FAIL|\[)`)
-	if match := r.FindString(output); match != "" {
-		return true
+// foundViolations returns true if conftest failed because it found violations.
+// If it can't check the policies, for example because they don't compile, it
+// exits with the same code but prints only an error, which can't be approved.
+//
+// This looks for the error, not for results: every conftest error starts with
+// "Error: ", but results depend on the output format, and --trace omits them.
+func foundViolations(output string, cmdErr error) bool {
+	if exitErr, ok := errors.AsType[*exec.ExitError](cmdErr); ok {
+		// Violations exit with 1, or with 2 if --fail-on-warn is set. Anything
+		// else, such as 127 or -1 for a killed process, isn't from conftest.
+		if code := exitErr.ExitCode(); code != 1 && code != 2 {
+			return false
+		}
 	}
-	return false
+	if strings.TrimSpace(output) == "" || strings.HasPrefix(output, "Error: ") {
+		return false
+	}
+	// Go exits with 2 after a crash, and prints the stacks of its goroutines.
+	crashed := strings.HasPrefix(output, "panic: ") || strings.HasPrefix(output, "fatal error: ") ||
+		strings.Contains(output, "\ngoroutine ")
+	return !crashed
 }
 
 // hasFailures checks whether any conftest policies have failed

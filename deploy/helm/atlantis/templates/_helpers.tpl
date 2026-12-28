@@ -30,15 +30,22 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end -}}
 {{- end -}}
 
+{{/*
+The default key prefix of a store. In federation mode it has the instance's
+name, like the server's own default, so that instances can share a bucket.
+*/}}
+{{- define "atlantis.storePrefix" -}}
+{{- $parts := list "atlantis" .root.Values.federation.instance .kind -}}
+{{- compact $parts | join "/" -}}
+{{- end -}}
+
 {{/* An external_stores s3 block for one store. */}}
 {{- define "atlantis.s3store" -}}
 type: s3
 s3:
   bucket: {{ required "externalStores.*.bucket is required" .bucket | quote }}
   region: {{ required "externalStores.*.region is required" .region | quote }}
-  {{- with .prefix }}
-  prefix: {{ . | quote }}
-  {{- end }}
+  prefix: {{ default .defaultPrefix .prefix | quote }}
   {{- with .endpoint }}
   endpoint: {{ . | quote }}
   {{- end }}

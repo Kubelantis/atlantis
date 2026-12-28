@@ -19,6 +19,7 @@ import (
 	"github.com/runatlantis/atlantis/server/core/cdktn"
 	"github.com/runatlantis/atlantis/server/core/config/raw"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
+	"github.com/runatlantis/atlantis/server/core/federation"
 	"github.com/runatlantis/atlantis/server/core/runtime"
 	"github.com/runatlantis/atlantis/server/core/terraform/tfclient"
 	"github.com/runatlantis/atlantis/server/core/terragrunt"
@@ -54,7 +55,12 @@ func IsIgnoredTargetedDir(err error) bool {
 	return errors.Is(err, ErrIgnoredTargetedDir)
 }
 
+// MarkCommandSkippedIfIgnoredTargetedDir marks the command skipped if err says
+// its target is ignored, or that another federation mode instance owns it.
 func MarkCommandSkippedIfIgnoredTargetedDir(ctx *command.Context, commandName command.Name, err error) bool {
+	if markCommandRefused(ctx, err) {
+		return true
+	}
 	if !IsIgnoredTargetedDir(err) {
 		return false
 	}
@@ -100,6 +106,7 @@ func NewInstrumentedProjectCommandBuilder(
 	planStore runtime.PlanStore,
 	localSharePlanDir string,
 	pullReqStatusFetcher vcs.PullReqStatusFetcher,
+	federationScope *federation.Scope,
 ) *InstrumentedProjectCommandBuilder {
 	scope = scope.SubScope("builder")
 
@@ -135,6 +142,7 @@ func NewInstrumentedProjectCommandBuilder(
 	)
 	builder.LocalSharePlanDir = localSharePlanDir
 	builder.PullReqStatusFetcher = pullReqStatusFetcher
+	builder.Federation = federationScope
 
 	return &InstrumentedProjectCommandBuilder{
 		ProjectCommandBuilder: builder,
@@ -327,6 +335,9 @@ type DefaultProjectCommandBuilder struct {
 	// command has not fetched it already. Nil means discovery is refused
 	// whenever approval is required and was not fetched.
 	PullReqStatusFetcher vcs.PullReqStatusFetcher
+	// Federation limits this server to the directories its instance owns.
+	// Nil means it isn't in federation mode and acts on every directory.
+	Federation *federation.Scope
 }
 
 func (p *DefaultProjectCommandBuilder) withLocalSharePlanDir(projCtxs []command.ProjectContext) []command.ProjectContext {
@@ -416,6 +427,7 @@ func (p *DefaultProjectCommandBuilder) BuildVersionCommands(ctx *command.Context
 }
 
 func (p *DefaultProjectCommandBuilder) BuildImportCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
+	matchOneProject(ctx, cmd)
 	if !cmd.IsForSpecificProject() {
 		// import discard a plan file, so use buildAllCommandsByCfg instead buildAllProjectCommandsByPlan.
 		return p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose)
@@ -424,11 +436,37 @@ func (p *DefaultProjectCommandBuilder) BuildImportCommands(ctx *command.Context,
 }
 
 func (p *DefaultProjectCommandBuilder) BuildStateRmCommands(ctx *command.Context, cmd *CommentCommand) ([]command.ProjectContext, error) {
+	matchOneProject(ctx, cmd)
 	if !cmd.IsForSpecificProject() {
 		// state rm discard a plan file, so use buildAllCommandsByCfg instead buildAllProjectCommandsByPlan.
 		return p.buildAllCommandsByCfg(ctx, cmd.CommandName(), cmd.SubName, cmd.Flags, cmd.Verbose)
 	}
 	return p.buildProjectCommand(ctx, cmd)
+}
+
+// automergeEnabled returns whether to automerge, given the setting in the repo
+// config, if any. In federation mode only the installation map decides: a pull
+// request can change the repo config.
+func (p *DefaultProjectCommandBuilder) automergeEnabled(ctx *command.Context, repoSetting *bool) bool {
+	if repoSetting == nil {
+		return p.EnableAutoMerge
+	}
+	if p.Federation != nil {
+		if *repoSetting != p.EnableAutoMerge {
+			ctx.Log.Info("ignoring automerge: %t in the repo config because the installation map sets it", *repoSetting)
+		}
+		return p.EnableAutoMerge
+	}
+	return *repoSetting
+}
+
+// matchOneProject makes a shared command that changes state take -p as the
+// exact name of a project. As a pattern, it could match projects of several
+// instances, and each would change its own.
+func matchOneProject(ctx *command.Context, cmd *CommentCommand) {
+	if cmd.IsShared() {
+		ctx.ExactProjectNameMatching = true
+	}
 }
 
 // shouldSkipClone determines whether we should skip cloning for a given context
@@ -779,6 +817,7 @@ func (p *DefaultProjectCommandBuilder) getMergedProjectCfgs(ctx *command.Context
 		if err != nil {
 			return nil, err
 		}
+		matchingProjects = p.withoutUnowned(matchingProjects)
 		ctx.Log.Info("%d projects are to be planned based on their when_modified config", len(matchingProjects))
 
 		for _, mp := range matchingProjects {
@@ -807,6 +846,9 @@ func (p *DefaultProjectCommandBuilder) getMergedProjectCfgs(ctx *command.Context
 		}
 		for _, mp := range allModifiedProjects {
 			path := filepath.Clean(mp.Path)
+			if !p.owns(path) {
+				continue
+			}
 			if p.isAutoDiscoverPathIgnored(ctx, repoCfg, path) {
 				continue
 			}
@@ -837,9 +879,13 @@ func (p *DefaultProjectCommandBuilder) getAllMergedProjectCfgs(ctx *command.Cont
 	configuredProjDirs := make(map[string]bool)
 
 	for _, project := range repoCfg.Projects {
+		// Set for projects other instances own too, so they aren't discovered.
+		configuredProjDirs[filepath.Clean(project.Dir)] = true
+		if !p.owns(project.Dir) {
+			continue
+		}
 		ctx.Log.Debug("determining config for project at dir: '%s' workspace: '%s'", project.Dir, project.Workspace)
 		mergedCfgs = append(mergedCfgs, p.GlobalCfg.MergeProjectCfg(ctx.Log, ctx.Pull.BaseRepo.ID(), project, repoCfg))
-		configuredProjDirs[filepath.Clean(project.Dir)] = true
 	}
 
 	if !p.autoDiscoverModeEnabled(ctx, repoCfg) || p.discoversToolProjects(ctx) {
@@ -884,7 +930,7 @@ func (p *DefaultProjectCommandBuilder) discoverAllProjectDirs(ctx *command.Conte
 			relPath = DefaultRepoRelDir
 		}
 		cleanPath := filepath.Clean(relPath)
-		if configuredProjDirs[cleanPath] || p.isAutoDiscoverPathIgnored(ctx, repoCfg, cleanPath) || isModule(filepath.ToSlash(cleanPath)) {
+		if configuredProjDirs[cleanPath] || !p.owns(cleanPath) || p.isAutoDiscoverPathIgnored(ctx, repoCfg, cleanPath) || isModule(filepath.ToSlash(cleanPath)) {
 			return nil
 		}
 
@@ -935,9 +981,7 @@ func (p *DefaultProjectCommandBuilder) buildAllProjectsByCfg(ctx *command.Contex
 	parallelPlan := p.EnableParallelPlan
 	abortOnExecutionOrderFail := DefaultAbortOnExecutionOrderFail
 	if hasRepoCfg {
-		if repoCfg.Automerge != nil {
-			automerge = *repoCfg.Automerge
-		}
+		automerge = p.automergeEnabled(ctx, repoCfg.Automerge)
 		if repoCfg.ParallelApply != nil {
 			parallelApply = *repoCfg.ParallelApply
 		}
@@ -1037,9 +1081,7 @@ func (p *DefaultProjectCommandBuilder) buildAllCommandsByCfg(ctx *command.Contex
 	parallelPlan := p.EnableParallelPlan
 	abortOnExecutionOrderFail := DefaultAbortOnExecutionOrderFail
 	if hasRepoCfg {
-		if repoCfg.Automerge != nil {
-			automerge = *repoCfg.Automerge
-		}
+		automerge = p.automergeEnabled(ctx, repoCfg.Automerge)
 		if repoCfg.ParallelApply != nil {
 			parallelApply = *repoCfg.ParallelApply
 		}
@@ -1084,6 +1126,10 @@ func (p *DefaultProjectCommandBuilder) buildProjectPlanCommand(ctx *command.Cont
 	}
 
 	var pcc []command.ProjectContext
+
+	if err := p.refuseTarget(cmd); err != nil {
+		return pcc, err
+	}
 
 	ctx.Log.Debug("building plan command")
 	unlockFn, err := p.WorkingDirLocker.TryLock(ctx.Pull.BaseRepo, ctx.Pull.Num, workspace, DefaultRepoRelDir, cmd.ProjectName, cmd.Name, WorkingDirLockMetadataForPull(ctx.Pull))
@@ -1163,6 +1209,12 @@ func (p *DefaultProjectCommandBuilder) buildProjectPlanCommand(ctx *command.Cont
 			if exactAPIProjectIdentity {
 				repoCfgProjects = repoConfig.FindProjectsByExactName(cmd.ProjectName)
 			}
+			if len(repoCfgProjects) == 0 && p.Federation != nil && !p.SilenceNoProjects {
+				return pcc, p.refuseUnknownProject(cmd.ProjectName, &noProjectNamedError{})
+			}
+			if _, err := p.ownedProjects(repoCfgProjects); err != nil {
+				return pcc, err
+			}
 			notFoundFiles := modifiedFilesOutsideProjects(modifiedFiles, repoCfgProjects)
 
 			if len(notFoundFiles) > 0 {
@@ -1200,7 +1252,7 @@ func (p *DefaultProjectCommandBuilder) buildProjectPlanCommand(ctx *command.Cont
 		)
 	}
 
-	return p.buildProjectCommandCtx(
+	pcc, err = p.buildProjectCommandCtx(
 		ctx,
 		command.Plan,
 		"",
@@ -1213,6 +1265,7 @@ func (p *DefaultProjectCommandBuilder) buildProjectPlanCommand(ctx *command.Cont
 		ctx.API && cmd.Workspace != "",
 		cmd.Verbose,
 	)
+	return pcc, p.refuseUnknownProject(cmd.ProjectName, err)
 }
 
 // getCfg returns the atlantis.yaml config (if it exists) for this project. If
@@ -1226,7 +1279,7 @@ func (p *DefaultProjectCommandBuilder) getCfg(ctx *command.Context, projectName 
 	}
 	if !hasRepoCfg && !p.discoversToolProjects(ctx) {
 		if projectName != "" {
-			err = fmt.Errorf("cannot specify a project name unless an %s file exists to configure projects", repoCfgFile)
+			err = &noProjectNamedError{fmt.Sprintf("cannot specify a project name unless an %s file exists to configure projects", repoCfgFile)}
 			return
 		}
 		return
@@ -1275,7 +1328,7 @@ func (p *DefaultProjectCommandBuilder) getCfg(ctx *command.Context, projectName 
 			} else if projectsWithName > 0 && (filterProjectDir || filterProjectWorkspace) {
 				err = fmt.Errorf("no project with name '%s' is defined in '%s' for dir: '%s' workspace: '%s'", projectName, repoCfgFile, dir, workspace)
 			} else {
-				err = fmt.Errorf("no project with name '%s' is defined in '%s'", projectName, repoCfgFile)
+				err = &noProjectNamedError{fmt.Sprintf("no project with name '%s' is defined in '%s'", projectName, repoCfgFile)}
 			}
 			return
 		}
@@ -1337,6 +1390,11 @@ func (p *DefaultProjectCommandBuilder) buildAllProjectCommandsByPlan(ctx *comman
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return nil, err
+		}
+		if p.Federation != nil && ctx.PullStatus != nil && len(ctx.PullStatus.Projects) == 0 {
+			// The pull request was planned and changes nothing this instance
+			// owns, so there are no plans to restore.
+			return nil, nil
 		}
 		// Working dir is gone (e.g. container restart with emptyDir). Try to
 		// recover via the plan store. We must clone each workspace that has
@@ -1420,6 +1478,10 @@ func (p *DefaultProjectCommandBuilder) buildAllProjectCommandsByPlan(ctx *comman
 			filteredPlans = append(filteredPlans, plan)
 		}
 		plans = filteredPlans
+	}
+
+	if err := p.checkPlansOwned(plans); err != nil {
+		return nil, err
 	}
 
 	if commentCmd.Name == command.Apply {
@@ -1681,6 +1743,9 @@ func (p *DefaultProjectCommandBuilder) buildProjectCommand(ctx *command.Context,
 		repoRelDir = cmd.RepoRelDir
 	}
 
+	if err := p.refuseTarget(cmd); err != nil {
+		return projCtx, err
+	}
 	if p.ShouldIgnoreTargetedDir(ctx, cmd) {
 		ctx.Log.Debug("ignoring targeted command for dir '%s' due to autodiscover.ignore_paths", repoRelDir)
 		return projCtx, ErrIgnoredTargetedDir
@@ -1733,7 +1798,7 @@ func (p *DefaultProjectCommandBuilder) buildProjectCommand(ctx *command.Context,
 		cmd.Verbose,
 	)
 	if err != nil {
-		return projCtx, err
+		return projCtx, p.refuseUnknownProject(cmd.ProjectName, err)
 	}
 	if recloned {
 		if err := p.cloneMissingWorkspaces(ctx, projCtx); err != nil {
@@ -1830,9 +1895,7 @@ func (p *DefaultProjectCommandBuilder) buildProjectCommandCtxWithCfg(ctx *comman
 	parallelPlan := p.EnableParallelPlan
 	abortOnExecutionOrderFail := DefaultAbortOnExecutionOrderFail
 	if repoCfgPtr != nil {
-		if repoCfgPtr.Automerge != nil {
-			automerge = *repoCfgPtr.Automerge
-		}
+		automerge = p.automergeEnabled(ctx, repoCfgPtr.Automerge)
 		if repoCfgPtr.ParallelApply != nil {
 			parallelApply = *repoCfgPtr.ParallelApply
 		}
@@ -1842,6 +1905,10 @@ func (p *DefaultProjectCommandBuilder) buildProjectCommandCtxWithCfg(ctx *comman
 		abortOnExecutionOrderFail = repoCfgPtr.AbortOnExecutionOrderFail
 	}
 
+	matchingProjects, err := p.ownedProjects(matchingProjects)
+	if err != nil {
+		return []command.ProjectContext{}, err
+	}
 	if len(matchingProjects) > 0 {
 		// Override any dir/workspace defined on the comment with what was
 		// defined in config. This shouldn't matter since we don't allow comments
@@ -1873,6 +1940,10 @@ func (p *DefaultProjectCommandBuilder) buildProjectCommandCtxWithCfg(ctx *comman
 		if p.SilenceNoProjects && repoCfgPtr != nil && len(repoCfgPtr.Projects) > 0 {
 			ctx.Log.Debug("silencing is in effect, project will be ignored")
 			return []command.ProjectContext{}, nil
+		}
+
+		if err := p.refuseDir(repoRelDir); err != nil {
+			return []command.ProjectContext{}, err
 		}
 
 		projCfg = p.GlobalCfg.DefaultProjCfg(ctx.Log, ctx.Pull.BaseRepo.ID(), repoRelDir, workspace)

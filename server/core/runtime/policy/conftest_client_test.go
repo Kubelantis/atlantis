@@ -6,6 +6,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -239,7 +240,6 @@ func TestRun(t *testing.T) {
 		var extraArgs []string
 
 		expectedOutput := "Success"
-		expectedResult := fmt.Sprintf(`[{"PolicySetName":"policy1","PolicyOutput":"Success","Passed":true,"ReqApprovalCount":0,"Approvals":null,"Hashes":["%s"],"PolicyItemRegex":"(?s).+"}]`, models.HashPolicyItem("Success"))
 
 		expectedArgsPolicy1 := []string{executablePath, "test", "-p", localPolicySetPath1, filepath.Join(workdir, "testproj-default.json"), "--no-color"}
 		expectedArgsPolicy2 := []string{executablePath, "test", "-p", localPolicySetPath2, filepath.Join(workdir, "testproj-default.json"), "--no-color"}
@@ -252,9 +252,9 @@ func TestRun(t *testing.T) {
 
 		result, err := subject.Run(ctx, executablePath, envs, workdir, extraArgs)
 
-		Ok(t, errors.Unwrap(err))
-
-		Assert(t, result == expectedResult, "result is expected")
+		ErrEquals(t, "policy_set: policy2: resolving source: err", err)
+		Assert(t, !errors.Is(err, models.ErrPoliciesFailed), "must not be approvable")
+		Equals(t, "", result)
 
 	})
 
@@ -271,7 +271,7 @@ func TestRun(t *testing.T) {
 
 		result, err := subject.Run(ctx, executablePath, envs, workdir, extraArgs)
 
-		Ok(t, err)
+		ErrEquals(t, "policy_set: policy1: resolving source: err\npolicy_set: policy2: resolving source: err", err)
 
 		Assert(t, result == "", "result is expected")
 
@@ -299,7 +299,7 @@ func TestRun(t *testing.T) {
 		result, err := subject.Run(ctx, executablePath, envs, workdir, extraArgs)
 
 		Equals(t, result, expectedResult)
-		Assert(t, err != nil, "error is expected")
+		Assert(t, errors.Is(err, models.ErrPoliciesFailed), "expected failed policies, got %v", err)
 
 	})
 
@@ -323,16 +323,14 @@ func TestRun(t *testing.T) {
 		result, err := subject.Run(ctx, executablePath, envs, workdir, extraArgs)
 
 		Equals(t, result, expectedResult)
-		Assert(t, err != nil, "error is expected")
+		Assert(t, errors.Is(err, models.ErrPoliciesFailed), "expected failed policies, got %v", err)
 
 	})
 
-	t.Run("parse error should fail policy", func(t *testing.T) {
+	t.Run("parse error is not a policy failure", func(t *testing.T) {
 		var extraArgs []string
 
 		parseErrorOutput := "Error: running test: load: loading policies: load: 2 errors occurred during loading:"
-		hParseErr := models.HashPolicyItem(parseErrorOutput)
-		expectedResult := fmt.Sprintf(`[{"PolicySetName":"policy1","PolicyOutput":"%s","Passed":false,"ReqApprovalCount":0,"Approvals":null,"Hashes":["%s"],"PolicyItemRegex":"(?s).+"}]`, parseErrorOutput, hParseErr)
 
 		expectedArgsPolicy := []string{executablePath, "test", "-p", localPolicySetPath1, filepath.Join(workdir, "testproj-default.json"), "--no-color"}
 
@@ -351,10 +349,67 @@ func TestRun(t *testing.T) {
 
 		result, err := subject.Run(ctxSinglePolicy, executablePath, envs, workdir, extraArgs)
 
-		Equals(t, result, expectedResult)
-		Assert(t, err != nil, "error is expected")
-
+		Equals(t, "", result)
+		ErrEquals(t, "policy_set: policy1: running conftest: exit status code 1: "+parseErrorOutput, err)
+		Assert(t, !errors.Is(err, models.ErrPoliciesFailed), "must not be approvable")
 	})
+
+	t.Run("failed policies don't hide that another policy set wasn't checked", func(t *testing.T) {
+		args := func(path string) []string {
+			return []string{executablePath, "test", "-p", path, filepath.Join(workdir, "testproj-default.json"), "--no-color"}
+		}
+		When(mockResolver.Resolve(policySet1)).ThenReturn(localPolicySetPath1, nil)
+		When(mockResolver.Resolve(policySet2)).ThenReturn(localPolicySetPath2, nil)
+		When(mockExec.CombinedOutput(args(localPolicySetPath1), envs, workdir)).ThenReturn("FAIL - plan.json - main - no", errors.New("exit status 1"))
+		When(mockExec.CombinedOutput(args(localPolicySetPath2), envs, workdir)).ThenReturn("", errors.New("no such file"))
+
+		result, err := subject.Run(ctx, executablePath, envs, workdir, nil)
+
+		Equals(t, "", result)
+		ErrEquals(t, "policy_set: policy2: running conftest: no such file: \npolicy_set: policy1: conftest: some policies failed", err)
+		Assert(t, !errors.Is(err, models.ErrPoliciesFailed), "must not be approvable")
+	})
+}
+
+// The outputs are those of conftest 0.69.0.
+func TestFoundViolations(t *testing.T) {
+	exit1 := errors.New("exit status 1")
+	for name, output := range map[string]string{
+		"stdout":      "FAIL - in.json - main - no a\n\n1 test, 0 passed, 0 warnings, 1 failure, 0 exceptions\n",
+		"warning":     "WARN - in.json - main - warn a\n\n1 test, 0 passed, 1 warning, 0 failures, 0 exceptions\n",
+		"json":        "[\n\t{\n\t\t\"filename\": \"in.json\",",
+		"tap":         "1..1\nnot ok 1 - in.json - main - no a\n",
+		"table":       "┌─────────┬─────────┐\n│ RESULT  │  FILE   │",
+		"junit":       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n",
+		"github":      "::group::Testing \"in.json\" against 1 policies in namespace \"main\"\n",
+		"azuredevops": "##[section]Testing 'in.json' against 1 policies in namespace 'main'\n",
+		"sarif":       "{\"version\":\"2.1.0\",\"$schema\":",
+		"color":       "\x1b[31mFAIL\x1b[0m - in.json - main - no a\n\n\x1b[31m1 test, 0 passed, 0 warnings, 1 failure, 0 exceptions\x1b[0m\n",
+		"trace":       "file: in.json | query: data.main.deny\nTRAC   Enter data.main.deny\nFAIL - in.json - main - no a\n",
+		"trace only":  "file: in.json | query: data.main.deny\nTRAC   Enter data.main.deny\nTRAC   | Redo data.main.deny = _\n",
+		"print":       "PRNT   p.rego:3: Error: printed by the policy\n\nFAIL - in.json - main - no a\n",
+		"message":     "FAIL - in.json - main - bad\nError: this is part of the message\n",
+	} {
+		Assert(t, foundViolations(output, exit1), "%s has violations", name)
+	}
+	for name, output := range map[string]string{
+		"parse error":    "Error: running test: load: loading policies: load: 1 error occurred during loading:\nbad/p.rego:2: rego_parse_error: unexpected eof token\n\tdeny[ {\n",
+		"missing policy": "Error: running test: load: loading policies: load: 1 error occurred during loading: stat nope: no such file or directory\n",
+		"quoted policy":  "Error: running test: load: loading policies: load: 1 error occurred during loading: p.rego:7: rego_parse_error: unexpected in keyword\n\tFAIL - in.json - main - 1 test, 0 passed ]\nFAIL - in.json\n",
+		"unknown flag":   "Error: unknown flag: --nope\n",
+		"no output":      "",
+		"blank output":   "\n",
+		"out of memory":  "fatal error: failed to reserve page summary memory\n\nruntime stack:\n",
+		"late crash":     "runtime: out of memory\nfatal error: out of memory\n\ngoroutine 1 [running]:\n",
+		"panic":          "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation]\n\ngoroutine 1 [running]:\n",
+	} {
+		Assert(t, !foundViolations(output, exit1), "%s has no violations", name)
+	}
+
+	for script, exp := range map[string]bool{"exit 1": true, "exit 2": true, "exit 126": false, "exit 127": false, "kill -9 $$": false} {
+		err := exec.Command("sh", "-c", script).Run()
+		Equals(t, exp, foundViolations("FAIL - in.json - main - no a\n", err))
+	}
 }
 
 func TestConftestTestCommandArgs_build(t *testing.T) {

@@ -1,6 +1,8 @@
 package db
 
 import (
+	"slices"
+
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
 )
@@ -20,6 +22,9 @@ func MergePullResults(curr *models.PullStatus, pull models.PullRequest, newResul
 		}
 		if curr != nil {
 			for i := range statuses {
+				if dropsPolicyResults(newResults[i]) {
+					continue
+				}
 				for _, old := range curr.Projects {
 					if sameProject(statuses[i], old) && len(old.PolicyStatus) > 0 {
 						statuses[i].PolicyStatus = old.PolicyStatus
@@ -40,13 +45,23 @@ func MergePullResults(curr *models.PullStatus, pull models.PullRequest, newResul
 			if res.Workspace != proj.Workspace || res.RepoRelDir != proj.RepoRelDir || res.ProjectName != proj.ProjectName {
 				continue
 			}
-			proj.Status = res.PlanStatus()
-			if len(proj.PolicyStatus) > 0 {
-				for j, oldPolicySet := range proj.PolicyStatus {
-					for _, newPolicySet := range res.PolicyStatus() {
-						if oldPolicySet.PolicySetName == newPolicySet.PolicySetName {
-							proj.PolicyStatus[j] = newPolicySet
-						}
+			// An apply never runs after a failed policy check, so if one is
+			// refused the policy check is still what failed.
+			if status := res.PlanStatus(); status != models.ErroredApplyStatus || proj.Status != models.ErroredPolicyCheckStatus {
+				proj.Status = status
+			}
+			proj.PolicyCheck = res.PolicyCheck(proj.PolicyCheck)
+			if dropsPolicyResults(res) {
+				proj.PolicyStatus = nil
+			} else if len(proj.PolicyStatus) > 0 {
+				for _, newPolicySet := range res.PolicyStatus() {
+					j := slices.IndexFunc(proj.PolicyStatus, func(old models.PolicySetStatus) bool {
+						return old.PolicySetName == newPolicySet.PolicySetName
+					})
+					if j < 0 {
+						proj.PolicyStatus = append(proj.PolicyStatus, newPolicySet)
+					} else {
+						proj.PolicyStatus[j] = newPolicySet
 					}
 				}
 			} else {
@@ -86,7 +101,15 @@ func ProjectResultToStatus(p command.ProjectResult) models.ProjectStatus {
 		PolicyStatus: p.PolicyStatus(),
 		Status:       p.PlanStatus(),
 		PlanRisk:     p.PlanRisk(),
+
+		PolicyCheck: p.PolicyCheck(models.PolicyCheckNotRequired),
 	}
+}
+
+// dropsPolicyResults returns true for a plan of a project that no policies
+// apply to any more, so that its old results don't hold it back.
+func dropsPolicyResults(res command.ProjectResult) bool {
+	return res.Command == command.Plan && res.PlanSuccess != nil && !res.PolicyCheckRequired
 }
 
 func sameProject(a, b models.ProjectStatus) bool {

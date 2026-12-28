@@ -73,6 +73,9 @@ type APIController struct {
 	// number, it is used to populate command.Context.PullStatus so generated
 	// policy_check contexts can preserve existing policy approvals.
 	PullStatusFetcher events.PullStatusFetcher
+	// PolicySets are the configured policies, which say how many approvals a
+	// failed one needs.
+	PolicySets valid.PolicySets
 	// LivePullHeadFetcher is optional for tests. In production it is used for
 	// PR-backed API requests to seed live PR identity data such as base branch.
 	LivePullHeadFetcher events.LivePullHeadFetcher
@@ -881,9 +884,7 @@ func (a *APIController) apiPlan(request *APIRequest, ctx *command.Context) (*com
 			if err := a.CommitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, command.Plan, models.ProjectCounts{}); err != nil {
 				ctx.Log.Warn("unable to update plan status: %s", err)
 			}
-			if err := a.CommitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, command.PolicyCheck, models.ProjectCounts{}); err != nil {
-				ctx.Log.Warn("unable to update policy check status: %s", err)
-			}
+			a.publishPolicyStatus(ctx)
 			if err := a.CommitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, command.Apply, models.ProjectCounts{}); err != nil {
 				ctx.Log.Warn("unable to update apply status: %s", err)
 			}
@@ -968,9 +969,7 @@ func (a *APIController) apiApply(request *APIRequest, ctx *command.Context) (*co
 			if err := a.CommitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, command.Plan, models.ProjectCounts{}); err != nil {
 				ctx.Log.Warn("unable to update plan status: %s", err)
 			}
-			if err := a.CommitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, command.PolicyCheck, models.ProjectCounts{}); err != nil {
-				ctx.Log.Warn("unable to update policy check status: %s", err)
-			}
+			a.publishPolicyStatus(ctx)
 			if err := a.CommitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, command.Apply, models.ProjectCounts{}); err != nil {
 				ctx.Log.Warn("unable to update apply status: %s", err)
 			}
@@ -1092,6 +1091,7 @@ func seedPullStatusFromPlanResult(ctx *command.Context, result *command.Result) 
 				ProjectName:  projectResult.ProjectName,
 				PolicyStatus: projectResult.PolicyStatus(),
 				Status:       projectResult.PlanStatus(),
+				PolicyCheck:  projectResult.PolicyCheck(models.PolicyCheckNotRequired),
 			})
 		case command.PolicyCheck, command.ApprovePolicies:
 			upsertProjectPolicyStatus(ctx.PullStatus, projectResult)
@@ -1105,6 +1105,7 @@ func upsertProjectPolicyStatus(pullStatus *models.PullStatus, result command.Pro
 		RepoRelDir:   result.RepoRelDir,
 		ProjectName:  result.ProjectName,
 		PolicyStatus: result.PolicyStatus(),
+		PolicyCheck:  result.PolicyCheck(models.PolicyCheckNotRequired),
 	}
 	for idx := range pullStatus.Projects {
 		project := &pullStatus.Projects[idx]
@@ -1112,6 +1113,7 @@ func upsertProjectPolicyStatus(pullStatus *models.PullStatus, result command.Pro
 			status.RepoRelDir == project.RepoRelDir &&
 			status.ProjectName == project.ProjectName {
 			project.Status = planStatusAfterPolicyCheck(project.Status, result)
+			project.PolicyCheck = result.PolicyCheck(project.PolicyCheck)
 			project.PolicyStatus = mergePolicyStatuses(project.PolicyStatus, status.PolicyStatus)
 			return
 		}
@@ -1138,6 +1140,7 @@ func upsertProjectStatus(pullStatus *models.PullStatus, status models.ProjectSta
 			status.RepoRelDir == project.RepoRelDir &&
 			status.ProjectName == project.ProjectName {
 			project.Status = status.Status
+			project.PolicyCheck = status.PolicyCheck
 			project.PolicyStatus = mergePolicyStatuses(project.PolicyStatus, status.PolicyStatus)
 			return
 		}
@@ -1270,6 +1273,18 @@ func (a *APIController) populatePullRequestStatus(ctx *command.Context) {
 
 	ctx.PullRequestStatus = status
 	ctx.PullRequestStatusFetched = true
+}
+
+// publishPolicyStatus sets the policy check status when a request matched no
+// projects. The pull request's other projects may have failed their checks.
+func (a *APIController) publishPolicyStatus(ctx *command.Context) {
+	if ctx.Pull.Num > 0 && a.PullStatusFetcher != nil {
+		events.PublishRecordedPolicyStatus(ctx, a.CommitStatusUpdater, a.PullStatusFetcher, a.PolicySets)
+		return
+	}
+	if err := a.CommitStatusUpdater.UpdateCombinedCount(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull, models.SuccessCommitStatus, command.PolicyCheck, models.ProjectCounts{}); err != nil {
+		ctx.Log.Warn("unable to update policy check status: %s", err)
+	}
 }
 
 func (a *APIController) populatePullStatus(ctx *command.Context) {

@@ -41,6 +41,24 @@ func (d DirNotExistErr) Error() string {
 	return fmt.Sprintf("dir %q does not exist", d.RepoRelDir)
 }
 
+// StateChangeFailedErr is the error of an import or state rm whose workflow
+// failed after it started. An earlier step can have changed the state, so what
+// is recorded for the project isn't true any more.
+type StateChangeFailedErr struct {
+	Err     error
+	Outputs []string
+	// RePlanCmd is the command that plans the project again.
+	RePlanCmd string
+}
+
+// Error implements the error interface.
+func (e StateChangeFailedErr) Error() string {
+	return fmt.Sprintf("%s\n%s\n\nThe state may have changed, so the project can't be applied until it's planned again: %s",
+		e.Err, strings.Join(e.Outputs, "\n"), e.RePlanCmd)
+}
+
+func (e StateChangeFailedErr) Unwrap() error { return e.Err }
+
 //go:generate go tool pegomock generate --package mocks -o mocks/mock_lock_url_generator.go LockURLGenerator
 
 // LockURLGenerator generates urls to locks.
@@ -403,6 +421,15 @@ func (p *DefaultProjectCommandRunner) doApprovePolicies(ctx command.ProjectConte
 	}
 	ctx.Log.Debug("acquired lock for project")
 
+	// Only the results of a finished check can be approved. Without them, or
+	// with those of an earlier plan, nothing would be left to fail.
+	if policyCheckErrored(ctx) {
+		return nil, "The policy check of this project's current plan didn't finish, so there is nothing to approve. Fix the error it reported and run plan again.", nil
+	}
+	if policyCheckMissing(ctx) {
+		return nil, "The policies of this project's current plan haven't been checked, so there is nothing to approve. Run plan again as a user who is allowed to run policy_check.", nil
+	}
+
 	// Acquire internal lock for the directory we're going to operate in.
 	unlockFn, err := p.WorkingDirLocker.TryLock(ctx.Pull.BaseRepo, ctx.Pull.Num, ctx.Workspace, ctx.RepoRelDir, ctx.ProjectName, command.ApprovePolicies, p.workingDirLockMetadata(ctx))
 	if err != nil {
@@ -564,24 +591,10 @@ func (p *DefaultProjectCommandRunner) doPolicyCheck(ctx command.ProjectContext) 
 
 	var failure string
 	outputs, err := p.runSteps(ctx.Steps, ctx, absPath)
-	var errs error
-	if err != nil {
-		for {
-			err = errors.Unwrap(err)
-			if err == nil {
-				break
-			}
-			// Exclude errors for failed policies
-			if !strings.Contains(err.Error(), "some policies failed") {
-				errs = errors.Join(errs, err)
-			}
-		}
-
-		if errs != nil {
-			// Note: we are explicitly not unlocking the pr here since a failing policy check will require
-			// approval
-			return nil, "", errs
-		}
+	if err != nil && !errors.Is(err, models.ErrPoliciesFailed) {
+		// The check didn't finish. The lock is kept, because the plan is still
+		// there.
+		return nil, "", err
 	}
 
 	// The Conftest JSON result is one of the outputs; keep what came before
@@ -643,6 +656,11 @@ func (p *DefaultProjectCommandRunner) doPolicyCheck(ctx command.ProjectContext) 
 	// Conftest should have produced JSON output.
 	if len(policySetResults) == 0 {
 		return nil, "", errors.New("unable to unmarshal conftest output")
+	}
+	for _, ps := range ctx.PolicySets.PolicySets {
+		if resultByName[ps.Name] == nil {
+			return nil, "", fmt.Errorf("policy set %s has no result", ps.Name)
+		}
 	}
 
 	result := &models.PolicyCheckResults{
@@ -985,13 +1003,13 @@ func (p *DefaultProjectCommandRunner) doImport(ctx command.ProjectContext) (out 
 	}
 	defer unlockFn()
 
-	outputs, err := p.runSteps(ctx.Steps, ctx, projAbsPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("%s\n%s", err, strings.Join(outputs, "\n"))
-	}
-
 	// after import, re-plan command is required without import args
 	rePlanCmd := strings.TrimSpace(strings.Split(ctx.RePlanCmd, "--")[0])
+	outputs, err := p.runSteps(ctx.Steps, ctx, projAbsPath)
+	if err != nil {
+		return nil, "", StateChangeFailedErr{Err: err, Outputs: outputs, RePlanCmd: rePlanCmd}
+	}
+
 	return &models.ImportSuccess{
 		Output:    strings.Join(outputs, "\n"),
 		RePlanCmd: rePlanCmd,
@@ -1029,13 +1047,13 @@ func (p *DefaultProjectCommandRunner) doStateRm(ctx command.ProjectContext) (out
 	}
 	defer unlockFn()
 
-	outputs, err := p.runSteps(ctx.Steps, ctx, projAbsPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("%s\n%s", err, strings.Join(outputs, "\n"))
-	}
-
 	// after state rm, re-plan command is required without state rm args
 	rePlanCmd := strings.TrimSpace(strings.Split(ctx.RePlanCmd, "--")[0])
+	outputs, err := p.runSteps(ctx.Steps, ctx, projAbsPath)
+	if err != nil {
+		return nil, "", StateChangeFailedErr{Err: err, Outputs: outputs, RePlanCmd: rePlanCmd}
+	}
+
 	return &models.StateRmSuccess{
 		Output:    strings.Join(outputs, "\n"),
 		RePlanCmd: rePlanCmd,

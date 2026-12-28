@@ -138,6 +138,24 @@ type CommentCommand struct {
 	PolicySet string
 	// ClearPolicyApproval is true if approvals should be cleared out for specified policies.
 	ClearPolicyApproval bool
+	// Shared is true if the comment used the command that every federation
+	// mode instance answers to, so the others are handling it too.
+	Shared bool
+	// DefaultInstance is true if this server is the default instance, which
+	// alone gives the replies that would be the same from every instance.
+	DefaultInstance bool
+}
+
+// IsShared returns true if every federation mode instance got this command.
+// An instance with nothing to do for it doesn't reply.
+func (c *CommentCommand) IsShared() bool {
+	return c != nil && c.Shared
+}
+
+// RepliesForAll returns true if this server should give a reply that would be
+// the same from every instance.
+func (c *CommentCommand) RepliesForAll() bool {
+	return !c.IsShared() || c.DefaultInstance
 }
 
 // IsForSpecificProject returns true if the command is for a specific dir, workspace

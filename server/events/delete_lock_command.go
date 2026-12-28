@@ -41,6 +41,9 @@ type DefaultDeleteLockCommand struct {
 	WorkingDirLocker WorkingDirLocker
 	Database         db.Database
 	PlanStore        planstore.PlanStore
+	// ApplyStatusGuard, if set, takes back a successful apply status before
+	// plans are discarded. Used in federation mode.
+	ApplyStatusGuard *ApplyStatusGuard
 }
 
 // errLockChanged is returned when a lock changes while it is being deleted.
@@ -83,6 +86,15 @@ func (l *DefaultDeleteLockCommand) DeleteLock(logger logging.SimpleLogging, id s
 		if !current.Pull.SameAs(lock.Pull) || !current.Time.Equal(lock.Time) {
 			return nil, errLockChanged
 		}
+	}
+
+	if lock.Pull.BaseRepo != (models.Repo{}) {
+		// The commit is left out, because the lock may be from an earlier one.
+		finish, err := l.ApplyStatusGuard.Start(logger, models.PullRequest{Num: lock.Pull.Num, BaseRepo: lock.Pull.BaseRepo})
+		if err != nil {
+			return nil, fmt.Errorf("%w; the lock was kept, try again", err)
+		}
+		defer finish()
 	}
 
 	// Locks from before BaseRepo was recorded cannot be matched to a status.
@@ -163,6 +175,14 @@ func (l *DefaultDeleteLockCommand) DeleteLocksByPull(logger logging.SimpleLoggin
 		if all[key].Pull.SameAs(pull) {
 			locks = append(locks, all[key])
 		}
+	}
+
+	if len(locks) > 0 {
+		finish, err := l.ApplyStatusGuard.Start(logger, pull)
+		if err != nil {
+			return 0, fmt.Errorf("%w; no locks were released, try again", err)
+		}
+		defer finish()
 	}
 
 	for _, lock := range locks {

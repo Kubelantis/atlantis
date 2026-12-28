@@ -460,7 +460,10 @@ func (k *KubeDB) writePull(ctx context.Context, obj *v1alpha1.PullStatus, pull m
 			spec.PlannedBy = obj.Spec.PlannedBy
 		}
 		obj.Spec = spec
-		return k.client().Update(ctx, obj)
+		if err := k.client().Update(ctx, obj); err != nil {
+			return err
+		}
+		return checkPolicyChecksStored(status, obj.Spec)
 	}
 	key := k.pullObjectKey(pull)
 	obj = &v1alpha1.PullStatus{
@@ -481,7 +484,21 @@ func (k *KubeDB) writePull(ctx context.Context, obj *v1alpha1.PullStatus, pull m
 	if apierrors.IsAlreadyExists(err) {
 		return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("pullstatuses").GroupResource(), key.Name, err)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return checkPolicyChecksStored(status, obj.Spec)
+}
+
+// checkPolicyChecksStored returns an error if the API server dropped the
+// policy check states, which it does without one if its CRD doesn't have them.
+func checkPolicyChecksStored(written models.PullStatus, stored v1alpha1.PullStatusSpec) error {
+	for i, project := range written.Projects {
+		if i >= len(stored.Projects) || stored.Projects[i].PolicyCheck != string(project.PolicyCheck) {
+			return errors.New("the policy check state wasn't stored because the PullStatus CRD is outdated: apply the CRDs of this Atlantis version")
+		}
+	}
+	return nil
 }
 
 // UpdatePullWithResults implements db.Database.
