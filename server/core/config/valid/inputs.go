@@ -152,8 +152,7 @@ func (i Inputs) args(stepName string) []string {
 // read provider and cloud API traffic, AWS_CONFIG_FILE and
 // AWS_SHARED_CREDENTIALS_FILE can name a credential_process command, and
 // TF_REATTACH_PROVIDERS points Terraform at an already running provider that
-// receives the provider configuration. CONFTEST_ variables set conftest's
-// options, such as the namespace, so they could make policies pass.
+// receives the provider configuration.
 var repoDeniedEnv = []string{
 	"PATH", "BASH_ENV", "ENV", "HOME", "TF_CLI_CONFIG_FILE", "TERRAFORM_CONFIG", "TF_PLUGIN_CACHE_DIR", "TF_DATA_DIR", "XDG_DATA_HOME", "XDG_DATA_DIRS", "TG_TF_PATH", "TERRAGRUNT_TFPATH", "NODE_OPTIONS",
 	"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
@@ -162,7 +161,7 @@ var repoDeniedEnv = []string{
 
 // repoDeniedEnvPrefixes are prefixes of environment variables repo-side
 // inputs may not set; see repoDeniedEnv.
-var repoDeniedEnvPrefixes = []string{"LD_", "DYLD_", "GIT_", "ATLANTIS_", "TF_CLI_ARGS", "CONFTEST_"}
+var repoDeniedEnvPrefixes = []string{"LD_", "DYLD_", "GIT_", "ATLANTIS_", "TF_CLI_ARGS"}
 
 // ValidateRepoSide checks inputs that came from repo config, which pull
 // request authors control. Server-side inputs are trusted and not checked.

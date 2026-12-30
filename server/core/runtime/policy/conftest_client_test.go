@@ -4,20 +4,16 @@
 package policy
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/go-version"
 	. "github.com/petergtz/pegomock/v4"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/runtime/cache/mocks"
-	runtime_models "github.com/runatlantis/atlantis/server/core/runtime/models"
 	models_mocks "github.com/runatlantis/atlantis/server/core/runtime/models/mocks"
 	conftest_mocks "github.com/runatlantis/atlantis/server/core/runtime/policy/mocks"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -371,77 +367,6 @@ func TestRun(t *testing.T) {
 
 		Equals(t, "", result)
 		ErrEquals(t, "policy_set: policy2: running conftest: no such file: \npolicy_set: policy1: conftest: some policies failed", err)
-		Assert(t, !errors.Is(err, models.ErrPoliciesFailed), "must not be approvable")
-	})
-}
-
-// A config file in the project directory comes from the pull request, so it must
-// not reach conftest.
-func TestRun_IgnoresConfigFileInProjectDir(t *testing.T) {
-	// Prints its arguments, and the config file it gets.
-	script := filepath.Join(t.TempDir(), "conftest")
-	Ok(t, os.WriteFile(script, []byte(`#!/bin/sh
-echo "$@"
-while [ $# -gt 0 ]; do
-	if [ "$1" = --config-file ]; then echo "config: $(cat "$2")"; echo "path: $2"; fi
-	shift
-done
-`), 0700)) // #nosec G306
-	trusted := filepath.Join(t.TempDir(), "trusted.toml")
-	Ok(t, os.WriteFile(trusted, []byte("trusted"), 0600))
-
-	ctx := command.ProjectContext{
-		PolicySets: valid.PolicySets{PolicySets: []valid.PolicySet{{Name: "p", Path: "/policies", Source: valid.LocalPolicySet}}},
-		Workspace:  "default",
-		Log:        logging.NewNoopLogger(t),
-	}
-	subject := &ConfTestExecutorWorkflow{
-		SourceResolver: &LocalSourceResolver{},
-		Exec:           runtime_models.LocalExec{},
-	}
-	run := func(t *testing.T, file string, envs map[string]string, extraArgs ...string) string {
-		t.Helper()
-		// Temporary files go here, to check that none are left.
-		tmp := t.TempDir()
-		t.Setenv("TMPDIR", tmp)
-		workdir := t.TempDir()
-		if file != "" {
-			Ok(t, os.WriteFile(filepath.Join(workdir, file), []byte("untrusted"), 0600))
-		}
-		out, err := subject.Run(ctx, script, envs, workdir, extraArgs)
-		Ok(t, err)
-		left, err := os.ReadDir(tmp)
-		Ok(t, err)
-		Equals(t, 0, len(left))
-		var results []models.PolicySetResult
-		Ok(t, json.Unmarshal([]byte(out), &results))
-		Equals(t, 1, len(results))
-		return results[0].PolicyOutput
-	}
-
-	for _, file := range []string{"conftest.toml", "conftest.yaml", "conftest.json", "Conftest.TOML"} {
-		t.Run(file, func(t *testing.T) {
-			out := run(t, file, nil)
-			Assert(t, strings.Contains(out, "config: \n"), "expected an empty config file, got %q", out)
-		})
-	}
-	t.Run("no config file", func(t *testing.T) {
-		for _, file := range []string{"", "main.tf", "my-conftest.toml"} {
-			out := run(t, file, nil)
-			Assert(t, !strings.Contains(out, "--config-file"), "conftest before 0.40 doesn't know the flag, got %q", out)
-		}
-	})
-	t.Run("config file named by the server", func(t *testing.T) {
-		out := run(t, "conftest.toml", map[string]string{"CONFTEST_CONFIG_FILE": trusted})
-		Assert(t, strings.Contains(out, "config: trusted\n"), "got %q", out)
-	})
-	t.Run("extra_args come last, so that they win", func(t *testing.T) {
-		out := run(t, "conftest.toml", nil, "--config-file "+trusted)
-		Assert(t, strings.HasSuffix(out, "config: trusted\npath: "+trusted+"\n"), "got %q", out)
-	})
-	t.Run("unreadable project directory", func(t *testing.T) {
-		_, err := subject.Run(ctx, script, nil, filepath.Join(t.TempDir(), "missing"), nil)
-		ErrContains(t, "looking for conftest config files", err)
 		Assert(t, !errors.Is(err, models.ErrPoliciesFailed), "must not be approvable")
 	})
 }

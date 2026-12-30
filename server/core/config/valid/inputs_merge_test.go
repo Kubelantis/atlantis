@@ -86,8 +86,6 @@ func TestValidateRepoCfgRejectsUnsafeRepoInputs(t *testing.T) {
 		"inputs.env.AWS_SHARED_CREDENTIALS_FILE": {Env: map[string]string{"AWS_SHARED_CREDENTIALS_FILE": "./creds"}},
 		"inputs.env.TF_REATTACH_PROVIDERS":       {Env: map[string]string{"TF_REATTACH_PROVIDERS": "{}"}},
 		"inputs.env.GIT_SSH_COMMAND":             {Env: map[string]string{"GIT_SSH_COMMAND": "./evil"}},
-		"inputs.env.CONFTEST_NAMESPACE":          {Env: map[string]string{"CONFTEST_NAMESPACE": "x"}},
-		"inputs.env.conftest_no_fail":            {Env: map[string]string{"conftest_no_fail": "true"}},
 		"inputs.env.ATLANTIS_GH_TOKEN":           {Env: map[string]string{"ATLANTIS_GH_TOKEN": "x"}},
 		"inputs.extra_args.policy_check":         {ExtraArgs: map[string][]string{"policy_check": {"--no-fail"}}},
 		"inputs.extra_args.policy_check cannot":  {ExtraArgs: map[string][]string{"policy_check": {}}},

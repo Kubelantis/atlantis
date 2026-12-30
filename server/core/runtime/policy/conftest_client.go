@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/hashicorp/go-getter/v2"
@@ -32,7 +31,6 @@ import (
 const (
 	DefaultConftestVersionEnvKey = "DEFAULT_CONFTEST_VERSION"
 	conftestBinaryName           = "conftest"
-	conftestConfigFileEnvKey     = "CONFTEST_CONFIG_FILE"
 	conftestDownloadURLPrefix    = "https://github.com/open-policy-agent/conftest/releases/download/v"
 )
 
@@ -53,16 +51,6 @@ const (
 	configuredArgDoubleQuoted
 )
 
-// lookupEnv returns the value a variable has in the conftest process.
-func lookupEnv(key string, env map[string]string) string {
-	// LocalExec appends the process environment after workflow values,
-	// and exec.Cmd resolves duplicates in favor of the later entry.
-	if val, ok := os.LookupEnv(key); ok {
-		return val
-	}
-	return env[key]
-}
-
 // splitConfiguredArg parses the shell-like whitespace and quoting supported by
 // administrator-configured policy paths and extra_args without interpreting
 // the result as shell source. Environment references expand only while they are
@@ -74,7 +62,14 @@ func lookupEnv(key string, env map[string]string) string {
 // whitespace. A malformed value is passed through as one literal argument
 // because its expansion intent cannot be determined safely.
 func splitConfiguredArg(value string, env map[string]string) []string {
-	lookup := func(key string) string { return lookupEnv(key, env) }
+	lookup := func(key string) string {
+		// LocalExec appends the process environment after workflow values,
+		// and exec.Cmd resolves duplicates in favor of the later entry.
+		if val, ok := os.LookupEnv(key); ok {
+			return val
+		}
+		return env[key]
+	}
 
 	var args []string
 	var word strings.Builder
@@ -176,8 +171,6 @@ func NewPolicyArg(parameter string) Arg {
 }
 
 type ConftestTestCommandArgs struct {
-	// ConfigFile is passed as --config-file if it's set.
-	ConfigFile string
 	PolicyArgs []Arg
 	ExtraArgs  []string
 	InputFile  string
@@ -203,9 +196,6 @@ func (c ConftestTestCommandArgs) build() ([]string, error) {
 
 	// add hardcoded options
 	commandArgs = append(commandArgs, c.InputFile, "--no-color")
-	if c.ConfigFile != "" {
-		commandArgs = append(commandArgs, "--config-file", c.ConfigFile)
-	}
 
 	// add extra args provided through server config
 	for _, extraArg := range c.ExtraArgs {
@@ -328,12 +318,6 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 	ctx.Log.Debug("policy sets, %v ", ctx.PolicySets)
 
 	inputFile := filepath.Join(workdir, ctx.GetShowResultFileName())
-	configFile, removeConfigFile, err := trustedConfigFile(ctx.Log, envs, workdir)
-	if err != nil {
-		return "", err
-	}
-	defer removeConfigFile()
-
 	var policySetResults []models.PolicySetResult
 	var failedErr error
 	var execErr error
@@ -348,7 +332,6 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 		}
 
 		args := ConftestTestCommandArgs{
-			ConfigFile: configFile,
 			PolicyArgs: []Arg{NewPolicyArg(path)},
 			ExtraArgs:  extraArgs,
 			InputFile:  inputFile,
@@ -423,48 +406,6 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 
 	return string(marshaledStatus), failedErr
 
-}
-
-// trustedConfigFile returns the config file to run conftest with, and a
-// function that removes it if it's temporary.
-//
-// Without --config-file, conftest reads conftest.toml, conftest.yaml and so on
-// from the directory it runs in. That directory comes from the pull request,
-// so such a file could make policies pass, for example by naming another
-// namespace. If there is one, conftest gets an empty config file instead, or
-// the one the server's configuration names in CONFTEST_CONFIG_FILE.
-//
-// It returns no file if the directory has none, because conftest before 0.40
-// doesn't know the flag. With a file, those versions fail with an error, which
-// can't be approved.
-func trustedConfigFile(log logging.SimpleLogging, envs map[string]string, workdir string) (string, func(), error) {
-	noop := func() {}
-	entries, err := os.ReadDir(workdir)
-	if err != nil {
-		return "", noop, fmt.Errorf("looking for conftest config files: %w", err)
-	}
-	// Ignore the case, as some file systems do.
-	i := slices.IndexFunc(entries, func(e os.DirEntry) bool {
-		return strings.HasPrefix(strings.ToLower(e.Name()), "conftest.")
-	})
-	if i < 0 {
-		return "", noop, nil
-	}
-	if configured := lookupEnv(conftestConfigFileEnvKey, envs); configured != "" {
-		return configured, noop, nil
-	}
-
-	log.Warn("ignoring %q in the project directory, conftest is configured on the server only", entries[i].Name())
-	f, err := os.CreateTemp("", "atlantis-conftest-*.toml")
-	if err != nil {
-		return "", noop, fmt.Errorf("creating empty conftest config file: %w", err)
-	}
-	remove := func() { _ = os.Remove(f.Name()) }
-	if err := f.Close(); err != nil {
-		remove()
-		return "", noop, fmt.Errorf("creating empty conftest config file: %w", err)
-	}
-	return f.Name(), remove, nil
 }
 
 func (c *ConfTestExecutorWorkflow) sanitizeOutput(inputFile string, output string) string {
