@@ -180,6 +180,24 @@ That's it! Now your Atlantis instance is configured to run policies on your Terr
 
 ## Customizing the conftest command
 
+### Conftest config files
+
+Conftest can read its options from a config file such as `conftest.toml` in the directory it runs in. Atlantis runs it in the project directory, which comes from the pull request, so it ignores these files: otherwise a pull request could turn a policy off. Conftest versions before 0.40 can't ignore them, so there the policy check fails with an error until the file is removed from the project directory.
+
+To use a config file, keep it on the server and pass its absolute path:
+
+```yaml
+repos:
+  - id: /.*/
+    inputs:
+      extra_args:
+        policy_check: ["--config-file", "/home/atlantis/conftest.toml"]
+```
+
+::: warning
+This doesn't cover conftest commands that you run yourself, in a `run` step or a hook. Pass `--config-file` to them too. For the same reason, use an absolute `path` for policy sets: a relative one is read from the pull request.
+:::
+
 ### Pulling policies from a remote location
 
 Conftest supports [pulling policies](https://www.conftest.dev/sharing/#pulling) from remote locations such as S3, git, OCI, and other protocols supported by the [go-getter](https://github.com/hashicorp/go-getter) library. The `extra_args.policy_check` key of [native inputs](server-side-repo-config.md#native-inputs) can be used to pass in the [`--update`](https://www.conftest.dev/sharing/#-update-flag) flag to tell `conftest` to pull the policies into the project folder before running the policy check.
